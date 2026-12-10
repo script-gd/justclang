@@ -11,7 +11,7 @@ if [[ "$GROUP" != com.github.script-gd || "$ARTIFACT" != justclang ||
     echo "Build this release as com.github.script-gd:justclang:$JUSTCLANG_RELEASE_VERSION" >&2
     exit 2
 fi
-if [[ ! "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?$ ||
+if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ||
       ! "$JUSTCLANG_JAR_SHA256" =~ ^[a-f0-9]{64}$ ]]; then
     echo "Invalid JustClang release manifest" >&2
     exit 2

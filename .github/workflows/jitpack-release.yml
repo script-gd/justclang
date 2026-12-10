@@ -33,7 +33,7 @@ jobs:
         run: |
           set -euo pipefail
           source ./jitpack-release.env
-          [[ "$JUSTCLANG_RELEASE_VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$JUSTCLANG_RELEASE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           [[ "$JUSTCLANG_CI_RUN" =~ ^[0-9]+$ ]]
           [[ "$JUSTCLANG_CI_SHA" =~ ^[0-9a-f]{40}$ ]]
           [[ "$JUSTCLANG_JAR_SHA256" =~ ^[0-9a-f]{64}$ ]]
@@ -49,6 +49,50 @@ jobs:
           git diff --exit-code "$JUSTCLANG_CI_SHA" "$GITHUB_SHA" -- \
             build.gradle.kts settings.gradle.kts gradle/ gradlew gradlew.bat \
             src/ native/ resources/ 'scripts/package*.py'
+
+          if [[ -n "${JUSTCLANG_RETAG_RELEASE_ID:-}" ]]; then
+            [[ "$JUSTCLANG_RETAG_RELEASE_ID" =~ ^[0-9]+$ ]]
+            [[ "$JUSTCLANG_RETAG_OLD_SHA" =~ ^[0-9a-f]{40}$ ]]
+            old_tag="v$JUSTCLANG_RELEASE_VERSION"
+            old_ref="$(git ls-remote --refs origin "refs/tags/$old_tag")"
+            if [[ -n "$old_ref" && "${old_ref%%$'\t'*}" != "$JUSTCLANG_RETAG_OLD_SHA" ]]; then
+              echo "::error::Old release tag points to an unexpected commit."
+              exit 1
+            fi
+            release="repos/$GITHUB_REPOSITORY/releases/$JUSTCLANG_RETAG_RELEASE_ID"
+            gh api "$release" > release-before.json
+            jq -e --arg old "$old_tag" --arg new "$JUSTCLANG_RELEASE_VERSION" \
+              --arg digest "sha256:$JUSTCLANG_JAR_SHA256" \
+              '.draft == false and .immutable == false and
+               (.tag_name == $old or .tag_name == $new) and
+               any(.assets[]; .name == "justclang-all.jar" and .digest == $digest)' \
+              release-before.json > /dev/null
+
+            new_ref="$(git ls-remote --refs origin "refs/tags/$JUSTCLANG_RELEASE_VERSION")"
+            if [[ -z "$new_ref" ]]; then
+              gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" \
+                -f "ref=refs/tags/$JUSTCLANG_RELEASE_VERSION" -f "sha=$GITHUB_SHA" > /dev/null
+            elif [[ "${new_ref%%$'\t'*}" != "$GITHUB_SHA" ]]; then
+              echo "::error::The new tag points to an unexpected commit."
+              exit 1
+            fi
+
+            if [[ "$(jq -r '.tag_name' release-before.json)" == "$old_tag" ]]; then
+              gh api --method PATCH "$release" -f "tag_name=$JUSTCLANG_RELEASE_VERSION" \
+                -f "target_commitish=$GITHUB_SHA" -f "name=JustClang $JUSTCLANG_RELEASE_VERSION" > /dev/null
+            fi
+            gh api "repos/$GITHUB_REPOSITORY/releases/tags/$JUSTCLANG_RELEASE_VERSION" > release-after.json
+            jq -e --argjson id "$JUSTCLANG_RETAG_RELEASE_ID" '.id == $id' release-after.json > /dev/null
+            for phase in before after; do
+              jq -S '.assets | map({id, name, size, digest}) | sort_by(.id)' \
+                "release-$phase.json" > "assets-$phase.json"
+            done
+            cmp assets-before.json assets-after.json
+            if [[ -n "$old_ref" ]]; then
+              gh api --method DELETE "repos/$GITHUB_REPOSITORY/git/refs/tags/$old_tag"
+            fi
+            exit 0
+          fi
 
           existing_tag="$(git ls-remote --refs origin "refs/tags/$JUSTCLANG_RELEASE_VERSION")"
           if [[ -n "$existing_tag" ]]; then

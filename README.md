@@ -73,7 +73,7 @@ repositories {
 }
 
 dependencies {
-    implementation("com.github.script-gd:justclang:v0.1.0")
+    implementation("com.github.script-gd:justclang:0.1.0")
 }
 ```
 
