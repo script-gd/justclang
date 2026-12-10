@@ -32,6 +32,7 @@ jobs:
           persist-credentials: false
 
       - name: Verify native and resource provenance
+        id: provenance
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -54,6 +55,37 @@ jobs:
           git merge-base --is-ancestor "$JUSTCLANG_CI_SHA" "$GITHUB_SHA"
           git diff --exit-code "$JUSTCLANG_CI_SHA" "$GITHUB_SHA" -- native/ resources/
           existing_tag="$(git ls-remote --refs origin "refs/tags/$JUSTCLANG_RELEASE_VERSION")"
+          if [[ -n "${JUSTCLANG_RETARGET_SHA:-}" ]]; then
+            [[ "$JUSTCLANG_RETARGET_SHA" =~ ^[a-f0-9]{40}$ ]]
+            [[ "$JUSTCLANG_RETARGET_JAR_SHA256" =~ ^[a-f0-9]{64}$ ]]
+            git diff --exit-code "$JUSTCLANG_RETARGET_SHA" "$GITHUB_SHA" -- \
+              src/ native/ resources/ gradle/ gradlew gradlew.bat build.gradle.kts settings.gradle.kts scripts/package.py
+            current_tag_sha="${existing_tag%%$'\t'*}"
+            if [[ "$current_tag_sha" != "$JUSTCLANG_RETARGET_SHA" && "$current_tag_sha" != "$GITHUB_SHA" ]]; then
+              echo "::error::Release tag points to an unexpected commit."
+              exit 1
+            fi
+            release_path="repos/$GITHUB_REPOSITORY/releases/tags/$JUSTCLANG_RELEASE_VERSION"
+            gh api "$release_path" > release-input/release-before.json
+            jq -e --arg digest "sha256:$JUSTCLANG_RETARGET_JAR_SHA256" \
+              '.draft == false and .immutable == false and
+               any(.assets[]; .name == "justclang-all.jar" and .digest == $digest)' \
+              release-input/release-before.json > /dev/null
+            if [[ "$current_tag_sha" != "$GITHUB_SHA" ]]; then
+              gh api --method PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/$JUSTCLANG_RELEASE_VERSION" \
+                -f "sha=$GITHUB_SHA" -F force=true > /dev/null
+            fi
+            gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$JUSTCLANG_RELEASE_VERSION" \
+              --jq '.object.sha' | grep -Fx "$GITHUB_SHA"
+            gh api "$release_path" > release-input/release-after.json
+            for stage in before after; do
+              jq -S '{id, assets: (.assets | map({id, name, size, digest}) | sort_by(.id))}' \
+                "release-input/release-$stage.json" > "release-input/assets-$stage.json"
+            done
+            cmp release-input/assets-before.json release-input/assets-after.json
+            echo "retargeted=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           if [[ -n "$existing_tag" ]]; then
             echo "::error::Tag $JUSTCLANG_RELEASE_VERSION already exists."
             exit 1
@@ -70,16 +102,19 @@ jobs:
           test -s release-input/resources/sources/SOURCES.json
 
       - uses: actions/setup-java@v5
+        if: steps.provenance.outputs.retargeted != 'true'
         with:
           distribution: temurin
           java-version: '25'
           cache: gradle
       - uses: actions/setup-python@v6
+        if: steps.provenance.outputs.retargeted != 'true'
         with:
           python-version: '3.13'
 
       - name: Build and test the current Java code and distribution JARs
         id: package
+        if: steps.provenance.outputs.retargeted != 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -135,6 +170,7 @@ jobs:
           cp release-input/resources/sources/{zig-0.15.2.tar.xz,SOURCES.json} release-assets/
 
       - name: Publish the verified release and corresponding sources
+        if: steps.provenance.outputs.retargeted != 'true'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -170,6 +206,7 @@ jobs:
   verify-jitpack:
     name: Verify the published JitPack artifact
     needs: release
+    if: needs.release.outputs.version != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     permissions: {}
