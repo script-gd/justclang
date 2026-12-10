@@ -1,0 +1,92 @@
+name: Publish the JustClang release for JitPack
+
+on:
+  push:
+    branches: [main]
+    paths: [jitpack-release.env]
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: write
+
+concurrency:
+  group: justclang-jitpack-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify the build provenance and publish the prerelease
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          source ./jitpack-release.env
+          [[ "$JUSTCLANG_RELEASE_VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$JUSTCLANG_CI_RUN" =~ ^[0-9]+$ ]]
+          [[ "$JUSTCLANG_CI_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$JUSTCLANG_JAR_SHA256" =~ ^[0-9a-f]{64}$ ]]
+
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$JUSTCLANG_CI_RUN" |
+            jq -e --arg sha "$JUSTCLANG_CI_SHA" --arg repo "$GITHUB_REPOSITORY" \
+              '.head_sha == $sha and .head_branch == "main" and
+               .head_repository.full_name == $repo and .event == "push" and
+               .status == "completed" and .conclusion == "success" and
+               .path == ".github/workflows/ci.yml"' > /dev/null
+
+          git merge-base --is-ancestor "$JUSTCLANG_CI_SHA" "$GITHUB_SHA"
+          git diff --exit-code "$JUSTCLANG_CI_SHA" "$GITHUB_SHA" -- \
+            build.gradle.kts settings.gradle.kts gradle/ gradlew gradlew.bat \
+            src/ native/ resources/ 'scripts/package*.py'
+
+          existing_tag="$(git ls-remote --refs origin "refs/tags/$JUSTCLANG_RELEASE_VERSION")"
+          if [[ -n "$existing_tag" ]]; then
+            echo "::error::Tag $JUSTCLANG_RELEASE_VERSION already exists."
+            exit 1
+          fi
+
+          gh run download "$JUSTCLANG_CI_RUN" --name justclang-all-jar --dir release-input/fat
+          gh run download "$JUSTCLANG_CI_RUN" --name justclang-sources --dir release-input/source
+          shopt -s nullglob
+          jars=(release-input/fat/*-all.jar)
+          if [[ ${#jars[@]} -ne 1 ]]; then
+            echo '::error::Expected one all-in-one JAR in justclang-all-jar.'
+            exit 1
+          fi
+
+          mkdir release-assets
+          cp "${jars[0]}" release-assets/justclang-all.jar
+          printf '%s  justclang-all.jar\n' "$JUSTCLANG_JAR_SHA256" > release-assets/justclang-all.jar.sha256
+          (cd release-assets && sha256sum --check justclang-all.jar.sha256)
+          cp release-input/source/justclang-source.tar.gz release-assets/
+          cp release-input/source/sources/zig-0.15.2.tar.xz release-assets/
+          cp release-input/source/sources/SOURCES.json release-assets/
+          test -s release-assets/justclang-source.tar.gz
+          test -s release-assets/zig-0.15.2.tar.xz
+          test -s release-assets/SOURCES.json
+
+          cat > release-notes.md <<EOF
+          JustClang all-in-one JAR with six native host libraries and shared C cross-compilation resources. Requires Java 25.
+
+          Built and tested at $JUSTCLANG_CI_SHA in [GitHub Actions run $JUSTCLANG_CI_RUN]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$JUSTCLANG_CI_RUN). This release includes the corresponding project and Zig source archives.
+          EOF
+
+          gh release create "$JUSTCLANG_RELEASE_VERSION" \
+            release-assets/justclang-all.jar \
+            release-assets/justclang-all.jar.sha256 \
+            release-assets/justclang-source.tar.gz \
+            release-assets/zig-0.15.2.tar.xz \
+            release-assets/SOURCES.json \
+            --target "$GITHUB_SHA" --prerelease --latest=false \
+            --title "JustClang $JUSTCLANG_RELEASE_VERSION" --notes-file release-notes.md

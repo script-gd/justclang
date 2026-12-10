@@ -61,6 +61,26 @@ var clang = JustClang.open(Configuration.builder()
 
 ## 构建和分发
 
+### 通过 JitPack 使用
+
+在使用 Java 25 的项目中加入：
+
+```kotlin
+repositories {
+    maven("https://jitpack.io") {
+        content { includeGroup("com.github.script-gd") }
+    }
+}
+
+dependencies {
+    implementation("com.github.script-gd:justclang:v0.1.0")
+}
+```
+
+这个坐标直接提供含六个宿主 JNI 库和跨目标资源的 fat JAR。
+JitPack 从同版本的 GitHub Release 下载经过 CI 验证的 JAR 并核对 SHA-256。
+发布工作流从 `jitpack-release.env` 读取版本、源 CI 和校验值，发布附带的项目和工具链源码。
+
 先准备 Java 25。`./gradlew check` 构建并检查 Java 层，Windows 可使用 `gradlew.bat`。源码、原生构建配方和许可证随 CI 提供。
 
 ```sh
