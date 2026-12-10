@@ -1,0 +1,150 @@
+{
+  "repository": "https://github.com/script-gd/probe-env",
+  "commit": "0c50d7641fc24b8e030f36ac625aa3115dc84a16",
+  "files": [
+    {
+      "upstream": "probe-clang-jni/audit_link_map.py",
+      "path": "probe-env/audit_link_map.py",
+      "git_blob_sha1": "39c74dbb02229c8ac1d56bddbdfbea3e01ebefaa",
+      "bytes": 10961
+    },
+    {
+      "upstream": "probe-clang-jni/audit_native_size.py",
+      "path": "probe-env/audit_native_size.py",
+      "git_blob_sha1": "0dccf4641243c9e843153e0611c3f003050a0ace",
+      "bytes": 13875
+    },
+    {
+      "upstream": "probe-clang-jni/build_patched_support_windows.py",
+      "path": "probe-env/build_patched_support_windows.py",
+      "git_blob_sha1": "dc1ab5fa113fe4b2ae9522615733f8b3505aea40",
+      "bytes": 20828
+    },
+    {
+      "upstream": "probe-clang-jni/build_patched_support.py",
+      "path": "probe-env/build_patched_support.py",
+      "git_blob_sha1": "b112ced451e459a97732a12293daa616228e1c8f",
+      "bytes": 11052
+    },
+    {
+      "upstream": "probe-clang-jni/build_size_matrix.py",
+      "path": "probe-env/build_size_matrix.py",
+      "git_blob_sha1": "261d27bf22e691fab9796937aa31ec7d20f1b70b",
+      "bytes": 13347
+    },
+    {
+      "upstream": "probe-clang-jni/c-only/apply.py",
+      "path": "probe-env/c-only/apply.py",
+      "git_blob_sha1": "ed3d4c24732df1beb8695f4c484ac60786d703c5",
+      "bytes": 3755
+    },
+    {
+      "upstream": "probe-clang-jni/c-only/patch_bytecode.py",
+      "path": "probe-env/c-only/patch_bytecode.py",
+      "git_blob_sha1": "3b5959a1e476015f742e2d694ed173c8c94841ea",
+      "bytes": 9966
+    },
+    {
+      "upstream": "probe-clang-jni/c-only/patch_cxx.py",
+      "path": "probe-env/c-only/patch_cxx.py",
+      "git_blob_sha1": "4b33faa123bbf67430cede8e88662e19913387b7",
+      "bytes": 12763
+    },
+    {
+      "upstream": "probe-clang-jni/c-only/patch_objc.py",
+      "path": "probe-env/c-only/patch_objc.py",
+      "git_blob_sha1": "cb33cb0df6a4df463a8ed21674c1fd82355fe703",
+      "bytes": 12429
+    },
+    {
+      "upstream": "probe-clang-jni/c-only/patch_offload.py",
+      "path": "probe-env/c-only/patch_offload.py",
+      "git_blob_sha1": "310bf182630d3652cfa1767956decb68d794abbc",
+      "bytes": 19005
+    },
+    {
+      "upstream": "probe-clang-jni/c-only/patch_parallel.py",
+      "path": "probe-env/c-only/patch_parallel.py",
+      "git_blob_sha1": "80031d82401d45aad64dc2b0324572d3e2008fc7",
+      "bytes": 18296
+    },
+    {
+      "upstream": "probe-clang-jni/c-only/patch_targets.py",
+      "path": "probe-env/c-only/patch_targets.py",
+      "git_blob_sha1": "5de1cdcc8015352b29ef52a8596ca0236baadbe7",
+      "bytes": 11719
+    },
+    {
+      "upstream": "probe-clang-jni/c-only/patch_util.py",
+      "path": "probe-env/c-only/patch_util.py",
+      "git_blob_sha1": "849b61403bcc530b751a60b039377599e2ed1ab0",
+      "bytes": 3368
+    },
+    {
+      "upstream": "probe-clang-jni/distribution-native/licenses/Clang-LICENSE.TXT",
+      "path": "probe-env/distribution-native/licenses/Clang-LICENSE.TXT",
+      "git_blob_sha1": "24806ab4c9eb291db4d28e159901f7a0901b9fd1",
+      "bytes": 15140
+    },
+    {
+      "upstream": "probe-clang-jni/distribution-native/licenses/LLD-LICENSE.TXT",
+      "path": "probe-env/distribution-native/licenses/LLD-LICENSE.TXT",
+      "git_blob_sha1": "cba22f66a9e0d384b4de547b60b5eb45350be7d6",
+      "bytes": 15138
+    },
+    {
+      "upstream": "probe-clang-jni/distribution-native/licenses/LLVM-LICENSE.TXT",
+      "path": "probe-env/distribution-native/licenses/LLVM-LICENSE.TXT",
+      "git_blob_sha1": "fa6ac540007032cbd0ec772a1c72e6cb5527a4fe",
+      "bytes": 15141
+    },
+    {
+      "upstream": "probe-clang-jni/distribution-native/licenses/Zig-LICENSE",
+      "path": "probe-env/distribution-native/licenses/Zig-LICENSE",
+      "git_blob_sha1": "9ce01373c89082fd81e8ea0793aab0978140526b",
+      "bytes": 1080
+    },
+    {
+      "upstream": "probe-clang-jni/distribution-native/setup_windows.py",
+      "path": "probe-env/distribution-native/setup_windows.py",
+      "git_blob_sha1": "75b23761b02756d143e013d0343dbd96e86bbab8",
+      "bytes": 9927
+    },
+    {
+      "upstream": "probe-clang-jni/llvm-patches/0001-explicit-exit-only.patch",
+      "path": "probe-env/llvm-patches/0001-explicit-exit-only.patch",
+      "git_blob_sha1": "15ee0233571594f15e0a313dcc5fd66b0395dc1e",
+      "bytes": 4345
+    },
+    {
+      "upstream": "probe-clang-jni/llvm-patches/0002-no-process-signal-hooks.patch",
+      "path": "probe-env/llvm-patches/0002-no-process-signal-hooks.patch",
+      "git_blob_sha1": "836b30ff6c817adb36eb4ef9182f55142a1b1ed3",
+      "bytes": 3926
+    },
+    {
+      "upstream": "probe-clang-jni/measure_source_size.py",
+      "path": "probe-env/measure_source_size.py",
+      "git_blob_sha1": "b1313e6a901e826bc84cb79c63c05f52fcda2275",
+      "bytes": 6759
+    },
+    {
+      "upstream": "probe-zig-clang/extract_and_link.py",
+      "path": "probe-zig-clang/extract_and_link.py",
+      "git_blob_sha1": "56bbdce0ee1452a8c9e7d2d525613254727a2a31",
+      "bytes": 35897
+    },
+    {
+      "upstream": "probe-zig-clang/setup_matrix_tools.py",
+      "path": "probe-zig-clang/setup_matrix_tools.py",
+      "git_blob_sha1": "1122be00a07f58a01ce402afbead3e2c3fdabec1",
+      "bytes": 16618
+    },
+    {
+      "upstream": "probe-zig-clang/verify.py",
+      "path": "probe-zig-clang/verify.py",
+      "git_blob_sha1": "8da6beda95b2d59720ccbdc793f625facb0445f2",
+      "bytes": 19312
+    }
+  ]
+}

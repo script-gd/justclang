@@ -1,0 +1,422 @@
+name: Build and test justclang
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: justclang-ci-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  java:
+    name: Java 25 Gradle tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: gradle
+      - name: Build and test the Java library
+        run: ./gradlew --no-daemon check
+
+  native:
+    name: Build and test native justclang (${{ matrix.host }})
+    if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref_name == 'main') }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - host: linux-x64
+            runner: ubuntu-24.04
+            architecture: x64
+            java: temurin
+            library: libjustclang.so
+          - host: linux-arm64
+            runner: ubuntu-24.04-arm
+            architecture: arm64
+            java: temurin
+            library: libjustclang.so
+          - host: windows-x64
+            runner: windows-2025
+            architecture: x64
+            java: temurin
+            library: justclang.dll
+          - host: windows-arm64
+            runner: windows-11-arm
+            architecture: arm64
+            java: zulu
+            library: justclang.dll
+          - host: macos-x64
+            runner: macos-15-intel
+            architecture: x64
+            java: temurin
+            library: libjustclang.dylib
+          - host: macos-arm64
+            runner: macos-15
+            architecture: arm64
+            java: temurin
+            library: libjustclang.dylib
+    env:
+      NATIVE_HOST: ${{ matrix.host }}
+      NATIVE_LIBRARY: ${{ matrix.library }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: ${{ matrix.java }}
+          java-version: '25'
+          architecture: ${{ matrix.architecture }}
+          cache: gradle
+      - uses: actions/setup-python@v6
+        if: runner.os != 'macOS'
+        with:
+          python-version: '3.13'
+          architecture: ${{ matrix.architecture }}
+
+      - name: Install the Linux native LLVM 20 bootstrap toolchain
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euxo pipefail
+          if [[ "$RUNNER_ENVIRONMENT" == github-hosted ]]; then
+            sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/local/share/boost
+          fi
+          curl -fsSL --retry 3 https://apt.llvm.org/llvm-snapshot.gpg.key |
+            sudo gpg --dearmor --yes -o /usr/share/keyrings/apt-llvm.gpg
+          echo 'deb [signed-by=/usr/share/keyrings/apt-llvm.gpg] https://apt.llvm.org/noble/ llvm-toolchain-noble-20 main' |
+            sudo tee /etc/apt/sources.list.d/llvm-20.list
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang-20 lld-20 llvm-20 cmake ninja-build binutils xz-utils
+          sudo apt-get clean
+          /usr/lib/llvm-20/bin/clang --version
+          /usr/lib/llvm-20/bin/ld.lld --version
+          df -h "$GITHUB_WORKSPACE"
+          free -h
+
+      - name: Build C-only LLVM and JNI for Linux
+        if: runner.os == 'Linux'
+        timeout-minutes: 330
+        shell: bash
+        run: |
+          set -euxo pipefail
+          jobs="$(python - <<'PY'
+          import os
+          from pathlib import Path
+
+          ram_kib = int(next(line.split()[1] for line in Path("/proc/meminfo").read_text().splitlines()
+                             if line.startswith("MemTotal:")))
+          print(max(1, min(4, len(os.sched_getaffinity(0)), ram_kib // (3 * 1024**2))))
+          PY
+          )"
+          python -u native/build.py --host "$NATIVE_HOST" --llvm-bin /usr/lib/llvm-20/bin \
+            --work native-work --stage "native-stage/$NATIVE_HOST" --jobs "$jobs" --thinlto-jobs 2 \
+            2>&1 | tee native-build.log
+
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
+        with:
+          arch: ${{ matrix.architecture }}
+
+      # The current Visual Studio STL requires Clang >=22 for bootstrap.
+      # The embedded Clang/LLVM/LLD source is pinned separately to 20.1.8.
+      - name: Install the Windows native LLVM bootstrap toolchain
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          python -u native/vendor/probe-env/distribution-native/setup_windows.py --host "$env:NATIVE_HOST" --work llvm-build-toolchain --out windows-bootstrap.json 2>&1 | Tee-Object -FilePath native-bootstrap.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build C-only LLVM and JNI for Windows
+        if: runner.os == 'Windows'
+        timeout-minutes: 330
+        shell: pwsh
+        run: |
+          if (!$env:LLVM_BUILD_BIN) { throw 'Missing native bootstrap LLVM bin directory' }
+          $ram = (Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory
+          $jobs = [Math]::Max(1, [Math]::Min(4, [Math]::Min([Environment]::ProcessorCount, [Math]::Floor($ram / 3GB))))
+          python -u native/build.py --host "$env:NATIVE_HOST" --llvm-bin "$env:LLVM_BUILD_BIN" --work native-work --stage "native-stage/$env:NATIVE_HOST" --jobs "$jobs" --thinlto-jobs 2 2>&1 | Tee-Object -FilePath native-build.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Install the macOS native LLVM 20 bootstrap toolchain
+        if: runner.os == 'macOS'
+        uses: mamba-org/setup-micromamba@v3
+        with:
+          environment-name: justclang-llvm20
+          create-args: >-
+            clang=20.1.8=default_*
+            clangxx=20.1.8=default_*
+            clangdev=20.1.8=default_*
+            llvmdev=20.1.8
+            llvm-tools=20.1.8
+            lld=20.1.8
+            cmake
+            ninja
+            python=3.13
+          init-shell: none
+          cache-environment: false
+
+      - name: Build C-only LLVM and JNI with the Apple system SDK
+        if: runner.os == 'macOS'
+        timeout-minutes: 330
+        shell: micromamba-shell {0}
+        run: |
+          set -euxo pipefail
+          bash native/setup_macos.sh "$NATIVE_HOST" --thinlto-jobs 2 2>&1 | tee native-build.log
+
+      - name: Test the staged native library on Linux and macOS
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euxo pipefail
+          ulimit -c 0
+          library="$GITHUB_WORKSPACE/native-stage/$NATIVE_HOST/$NATIVE_LIBRARY"
+          test -s "$library"
+          ./gradlew --no-daemon nativeSmoke "-PnativeLibrary=$library" 2>&1 | tee native-smoke.log
+
+      - name: Test the staged native library on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $library = Join-Path $env:GITHUB_WORKSPACE "native-stage/$env:NATIVE_HOST/$env:NATIVE_LIBRARY"
+          if (!(Test-Path -LiteralPath $library -PathType Leaf)) { throw "Missing native DLL: $library" }
+          .\gradlew.bat --no-daemon nativeSmoke "-PnativeLibrary=$library" 2>&1 | Tee-Object -FilePath native-smoke.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload validated native library
+        uses: actions/upload-artifact@v6
+        with:
+          name: justclang-native-${{ matrix.host }}
+          path: native-stage/${{ matrix.host }}/
+          if-no-files-found: error
+          compression-level: 6
+
+      - name: Upload native build and test evidence
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: justclang-evidence-native-${{ matrix.host }}
+          path: |
+            native-stage/${{ matrix.host }}/metadata.json
+            native-work/metadata.json
+            native-work/c-only-patch-report.json
+            native-work/build/CMakeCache.txt
+            native-work/build/CMakeFiles/CMakeConfigureLog.yaml
+            build/reports/tests/
+            native-*.log
+            bootstrap-*.log
+            distribution-macos-native.log
+            windows-bootstrap.json
+            hs_err_pid*.log
+          if-no-files-found: warn
+
+  resources:
+    name: Build Zig-based resources for all six targets
+    if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref_name == 'main') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - name: Install the resource generator's LLVM 20 tools
+        shell: bash
+        run: |
+          set -euxo pipefail
+          curl -fsSL --retry 3 https://apt.llvm.org/llvm-snapshot.gpg.key |
+            sudo gpg --dearmor --yes -o /usr/share/keyrings/apt-llvm.gpg
+          echo 'deb [signed-by=/usr/share/keyrings/apt-llvm.gpg] https://apt.llvm.org/noble/ llvm-toolchain-noble-20 main' |
+            sudo tee /etc/apt/sources.list.d/llvm-20.list
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang-20 lld-20 llvm-20 xz-utils
+      - name: Build and validate the shared six-target archive
+        shell: bash
+        run: |
+          set -euxo pipefail
+          python -u resources/build.py --llvm-bin /usr/lib/llvm-20/bin --out resource-stage \
+            2>&1 | tee resources-build.log
+          test -s resource-stage/resource-summary.json
+          test -s resource-stage/resource-manifest.json
+          test -s resource-stage/sources/zig-0.15.2.tar.xz
+          test -s resource-stage/sources/SOURCES.json
+          python - <<'PY'
+          from zipfile import ZipFile
+
+          with ZipFile("resource-stage/resources-shared.zip") as archive:
+              invalid = archive.testzip()
+              if invalid is not None:
+                  raise RuntimeError(f"Invalid resource archive entry {invalid}")
+              archive.getinfo("manifest.json")
+          PY
+      - name: Upload verified shared resources
+        uses: actions/upload-artifact@v6
+        with:
+          name: justclang-cross-resources
+          path: |
+            resource-stage/resources-shared.zip
+            resource-stage/resource-summary.json
+            resource-stage/resource-manifest.json
+            resource-stage/licenses/
+            resource-stage/sources/
+          compression-level: 0
+          if-no-files-found: error
+      - name: Upload resource build log
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: justclang-resource-evidence
+          path: resources-build.log
+          if-no-files-found: warn
+
+  distributions:
+    name: Package and test the all-in-one and trimmed JARs
+    needs: [java, native, resources]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: gradle
+
+      - name: Download this run's six verified native payloads
+        uses: actions/download-artifact@v5
+        with:
+          pattern: justclang-native-*
+          path: incoming-native
+          merge-multiple: false
+
+      - name: Download this run's verified cross-compilation resources
+        uses: actions/download-artifact@v5
+        with:
+          name: justclang-cross-resources
+          path: resource-stage
+
+      - name: Stage exactly six verified host libraries
+        shell: bash
+        run: |
+          set -euxo pipefail
+          python - <<'PY'
+          from pathlib import Path
+
+          hosts = ("linux-x64", "linux-arm64", "macos-x64", "macos-arm64", "windows-x64", "windows-arm64")
+          incoming = Path("incoming-native")
+          expected = {f"justclang-native-{host}" for host in hosts}
+          actual = {p.name for p in incoming.iterdir()}
+          if actual != expected or not all((incoming / name).is_dir() for name in expected):
+              raise RuntimeError(f"Expected the six verified payloads, got {sorted(actual)}")
+          native = Path("native-stage")
+          native.mkdir()
+          for host in hosts:
+              (incoming / f"justclang-native-{host}").rename(native / host)
+          PY
+
+      - name: Build the actual XZ fat JAR and trim it for each host
+        shell: bash
+        run: |
+          set -euxo pipefail
+          ./gradlew --no-daemon fatJar \
+            "-PnativeRoot=$GITHUB_WORKSPACE/native-stage" \
+            "-PresourcesZip=$GITHUB_WORKSPACE/resource-stage/resources-shared.zip"
+          jars=(build/libs/justclang-*-all.jar)
+          test "${#jars[@]}" -eq 1
+          fat="${jars[0]}"
+          test -s "$fat"
+          base="${fat##*/}"
+          base="${base%-all.jar}"
+          mkdir -p distributions
+          for host in linux-x64 linux-arm64 macos-x64 macos-arm64 windows-x64 windows-arm64; do
+            bash scripts/trim.sh "$fat" "$host" "distributions/$base-$host.jar"
+          done
+          printf 'FAT_JAR=%s\nTRIM_JAR=%s\n' "$fat" "distributions/$base-linux-x64.jar" >> "$GITHUB_ENV"
+
+      - name: Test the fat and Linux x64 trimmed JARs in isolated Java processes
+        shell: bash
+        run: |
+          set -euxo pipefail
+          for jar in "$FAT_JAR" "$TRIM_JAR"; do
+            ./gradlew --no-daemon packageSmoke "-PdistributionJar=$GITHUB_WORKSPACE/$jar"
+          done
+
+      - name: Publish exact distribution sizes and SHA-256
+        shell: bash
+        run: |
+          python - <<'PY'
+          import hashlib
+          import os
+          from pathlib import Path
+
+          rows = ["| File | Bytes | MiB | SHA-256 |", "|---|---:|---:|---|"]
+          for path in [Path(os.environ["FAT_JAR"]), *sorted(Path("distributions").glob("*.jar"))]:
+              with path.open("rb") as stream:
+                  checksum = hashlib.file_digest(stream, "sha256").hexdigest()
+              size = path.stat().st_size
+              rows.append(f"| {path.name} | {size:,} | {size / 2**20:.2f} | {checksum} |")
+          result = "\n".join(rows) + "\n"
+          print(result, end="")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+              summary.write(result)
+          PY
+
+      - name: Archive project and toolchain resource sources
+        shell: bash
+        run: |
+          set -euxo pipefail
+          mkdir -p source-stage
+          git archive --format=tar.gz --prefix=justclang/ --output=source-stage/justclang-source.tar.gz "$GITHUB_SHA"
+          tar -tzf source-stage/justclang-source.tar.gz > source-archive-manifest.txt
+          grep -q '^justclang/native/build.py$' source-archive-manifest.txt
+          grep -q '^justclang/resources/build.py$' source-archive-manifest.txt
+          cp -R resource-stage/sources source-stage/
+
+      - name: Upload all-in-one fat JAR
+        uses: actions/upload-artifact@v6
+        with:
+          name: justclang-all-jar
+          path: ${{ env.FAT_JAR }}
+          if-no-files-found: error
+          compression-level: 0
+
+      - name: Upload all six host-trimmed JARs
+        uses: actions/upload-artifact@v6
+        with:
+          name: justclang-host-trimmed-jars
+          path: distributions/*.jar
+          if-no-files-found: error
+          compression-level: 0
+
+      - name: Upload the project and resource source archives
+        uses: actions/upload-artifact@v6
+        with:
+          name: justclang-sources
+          path: source-stage/
+          if-no-files-found: error
+          compression-level: 0
+
+      - name: Upload packaging measurements
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: justclang-distribution-evidence
+          path: |
+            build/libs/*.json
+            build/libs/*.sha256
+            distributions/*.json
+            distributions/*.sha256
+            source-archive-manifest.txt
+          if-no-files-found: warn

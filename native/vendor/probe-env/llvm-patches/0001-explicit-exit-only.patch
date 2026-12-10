@@ -1,0 +1,131 @@
+diff --git a/llvm/lib/Support/CrashRecoveryContext.cpp b/llvm/lib/Support/CrashRecoveryContext.cpp
+--- a/llvm/lib/Support/CrashRecoveryContext.cpp
++++ b/llvm/lib/Support/CrashRecoveryContext.cpp
+@@ -15,6 +15,9 @@
+ #include <cassert>
+ #include <mutex>
+ #include <setjmp.h>
++#ifdef __APPLE__
++#include <sys/resource.h> // Darwin background thread priority
++#endif
+ 
+ using namespace llvm;
+ 
+@@ -67,8 +70,13 @@
+     assert(!Failed && "Crash recovery context already failed!");
+     Failed = true;
+ 
++#if defined(LLVM_GDCC_EMBEDDED) && LLVM_GDCC_EMBEDDED
++    // The embedding process owns signal handling and global cleanup.
++    (void)Context;
++#else
+     if (CRC->DumpStackAndCleanupOnFailure)
+       sys::CleanupOnSignal(Context);
++#endif
+ 
+     CRC->RetCode = RetCode;
+ 
+@@ -98,10 +106,12 @@
+ CrashRecoveryContextCleanup::~CrashRecoveryContextCleanup() = default;
+ 
+ CrashRecoveryContext::CrashRecoveryContext() {
++#if !defined(LLVM_GDCC_EMBEDDED) || !LLVM_GDCC_EMBEDDED
+   // On Windows, if abort() was previously triggered (and caught by a previous
+   // CrashRecoveryContext) the Windows CRT removes our installed signal handler,
+   // so we need to install it again.
+   sys::DisableSystemDialogsOnCrash();
++#endif
+ }
+ 
+ CrashRecoveryContext::~CrashRecoveryContext() {
+@@ -181,7 +191,7 @@
+   delete cleanup;
+ }
+ 
+-#if defined(_MSC_VER)
++#if defined(_MSC_VER) && (!defined(LLVM_GDCC_EMBEDDED) || !LLVM_GDCC_EMBEDDED)
+ 
+ #include <windows.h> // for GetExceptionInformation
+ 
+@@ -239,9 +249,14 @@
+   return true;
+ }
+ 
+-#else // !_MSC_VER
++#else // Explicit-only or non-MSVC
+ 
+-#if defined(_WIN32)
++#if defined(LLVM_GDCC_EMBEDDED) && LLVM_GDCC_EMBEDDED
++// Explicit exits call HandleCrash directly on every platform. Avoid both
++// process-global signal/VEH hooks and SEH exception delivery to the JVM.
++static void installExceptionOrSignalHandlers() {}
++static void uninstallExceptionOrSignalHandlers() {}
++#elif defined(_WIN32)
+ // This is a non-MSVC compiler, probably mingw gcc or clang without
+ // -fms-extensions. Use vectored exception handling (VEH).
+ //
+@@ -408,7 +423,7 @@
+     sigaction(Signals[i], &PrevActions[i], nullptr);
+ }
+ 
+-#endif // !_WIN32
++#endif // Explicit-only / Windows VEH / POSIX signals
+ 
+ bool CrashRecoveryContext::RunSafely(function_ref<void()> Fn) {
+   // If crash recovery is disabled, do nothing.
+@@ -427,18 +442,18 @@
+   return true;
+ }
+ 
+-#endif // !_MSC_VER
++#endif // Explicit-only or non-MSVC
+ 
+ [[noreturn]] void CrashRecoveryContext::HandleExit(int RetCode) {
+-#if defined(_WIN32)
++#if defined(_WIN32) && (!defined(LLVM_GDCC_EMBEDDED) || !LLVM_GDCC_EMBEDDED)
+   // Since the exception code is actually of NTSTATUS type, we use the
+   // Microsoft-recommended 0xE prefix, to signify that this is a user error.
+   // This value is a combination of the customer field (bit 29) and severity
+   // field (bits 30-31) in the NTSTATUS specification.
+   ::RaiseException(0xE0000000 | RetCode, 0, 0, NULL);
+ #else
+-  // On Unix we don't need to raise an exception, we go directly to
+-  // HandleCrash(), then longjmp will unwind the stack for us.
++  // On Unix and embedded builds, use the current jump buffer directly.
++  // Do not deliver an OS exception or signal to the embedding process.
+   CrashRecoveryContextImpl *CRCI = (CrashRecoveryContextImpl *)Impl;
+   assert(CRCI && "Crash recovery context never initialized!");
+   CRCI->HandleCrash(RetCode, 0 /*no sig num*/);
+@@ -447,7 +462,12 @@
+ }
+ 
+ bool CrashRecoveryContext::isCrash(int RetCode) {
+-#if defined(_WIN32)
++#if defined(LLVM_GDCC_EMBEDDED) && LLVM_GDCC_EMBEDDED
++  // In this mode only explicit exits return a CRC result. Their exit code
++  // must not be mistaken for a signal or an exception status.
++  (void)RetCode;
++  return false;
++#elif defined(_WIN32)
+   // On Windows, the code is interpreted as NTSTATUS. The two high bits
+   // represent the severity. Values starting with 0x80000000 are reserved for
+   // "warnings"; values of 0xC0000000 and up are for "errors". In practice, both
+@@ -465,6 +485,10 @@
+ }
+ 
+ bool CrashRecoveryContext::throwIfCrash(int RetCode) {
++#if defined(LLVM_GDCC_EMBEDDED) && LLVM_GDCC_EMBEDDED
++  (void)RetCode;
++  return false;
++#else
+   if (!isCrash(RetCode))
+     return false;
+ #if defined(_WIN32)
+@@ -474,6 +498,7 @@
+   raise(RetCode - 128);
+ #endif
+   return true;
++#endif
+ }
+ 
+ // FIXME: Portability.

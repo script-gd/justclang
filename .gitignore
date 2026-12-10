@@ -1,0 +1,10 @@
+.gradle/
+.kotlin/
+build/
+native-work/
+native-stage/
+dist/
+__pycache__/
+*.pyc
+hs_err_pid*.log
+*.core

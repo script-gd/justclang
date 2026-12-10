@@ -32,7 +32,9 @@ if (!linked.succeeded()) {
 }
 ```
 
-`LinkRequest` 接受 `EXECUTABLE` 或 `SHARED_LIBRARY`，使用目标对应的 ELF、Mach-O 或 COFF 链接器。通过 `inputs` 供应目标文件、静态库、导入库或链接器可接受的共享库，并通过 `arguments` 设置入口、启动文件、链接库、导出符号或运行时搜索路径。可执行文件的启动方式、C 运行库和动态装载器由目标 ABI 决定。
+`LinkRequest` 接受 `EXECUTABLE` 或 `SHARED_LIBRARY`，使用目标对应的 ELF、Mach-O 或 COFF 链接器。随包资源提供经过验证的编译和链接参数，其中包括常规 C 可执行文件所需的 CRT 和系统库。通过 `inputs` 可追加目标文件、静态库、导入库或链接器可接受的共享库，并通过 `arguments` 设置导出符号、库名或运行时搜索路径。使用自定义 `Toolchain` 或原始 LLD 接口时，可直接指定入口、启动文件、库以及目标 ABI 对应的链接参数。
+
+`createArchive(new ArchiveRequest(target, archivePath, objectPaths))` 可用 LLVM 在进程内创建带符号索引的静态归档。然后可将归档作为 `LinkRequest` 输入。目标共享库可由应用使用 Java 25 的 FFM API 或目标平台加载器打开。
 
 如果需要构造完整命令行，`runClang(List<String>)` 接收 Clang 参数，`runLinker(LinkerFlavor, List<String>)` 接收对应 LLD 方言参数。两者均以单独字符串接收参数，包括含空格的路径。
 
