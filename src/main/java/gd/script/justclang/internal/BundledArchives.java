@@ -1,6 +1,6 @@
-package org.scriptgd.justclang.internal;
+package gd.script.justclang.internal;
 
-import org.scriptgd.justclang.Target;
+import gd.script.justclang.Target;
 import org.tukaani.xz.XZInputStream;
 
 import java.io.FilterInputStream;

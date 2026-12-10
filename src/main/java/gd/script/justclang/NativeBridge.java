@@ -1,4 +1,4 @@
-package org.scriptgd.justclang;
+package gd.script.justclang;
 
 import java.io.IOException;
 import java.nio.file.Path;

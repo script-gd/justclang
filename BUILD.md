@@ -50,7 +50,7 @@ Gather all six host directories under `native-stage/`. Keep each library and its
 ./gradlew check fatJar -PnativeRoot=native-stage \
   -PresourcesZip=resource-stage/resources-shared.zip
 
-jar=build/libs/justclang-0.1.1-all.jar
+jar=build/libs/justclang-0.1.2-all.jar
 ./gradlew packageSmoke -PdistributionJar="$PWD/$jar"
 ```
 

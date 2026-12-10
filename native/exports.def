@@ -1,2 +1,2 @@
 EXPORTS
-  Java_org_scriptgd_justclang_NativeBridge_run
+  Java_gd_script_justclang_NativeBridge_run

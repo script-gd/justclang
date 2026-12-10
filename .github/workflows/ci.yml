@@ -10,7 +10,7 @@ permissions:
 
 concurrency:
   group: justclang-ci-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.ref == 'refs/heads/main' }}
 
 jobs:
   java:

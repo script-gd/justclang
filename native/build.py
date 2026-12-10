@@ -37,7 +37,7 @@ from audit_native_size import read_sections
 from setup_matrix_tools import host_check, native_binary
 
 FEATURES = ("bytecode", "targets", "offload", "parallel", "objc", "cxx")
-ENTRYPOINT = "Java_org_scriptgd_justclang_NativeBridge_run"
+ENTRYPOINT = "Java_gd_script_justclang_NativeBridge_run"
 HOSTS = tuple(f"{os_name}-{arch}" for os_name in ("linux", "windows", "macos")
               for arch in ("x64", "arm64"))
 NAMES = {"linux": "libjustclang.so", "windows": "justclang.dll",

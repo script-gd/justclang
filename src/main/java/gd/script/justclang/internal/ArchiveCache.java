@@ -1,4 +1,4 @@
-package org.scriptgd.justclang.internal;
+package gd.script.justclang.internal;
 
 import java.io.IOException;
 import java.io.InputStream;

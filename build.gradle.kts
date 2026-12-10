@@ -5,8 +5,8 @@ plugins {
     `java-library`
 }
 
-group = "org.scriptgd"
-version = "0.1.1"
+group = "gd.script"
+version = "0.1.2"
 
 repositories {
     mavenCentral()
@@ -31,7 +31,7 @@ tasks.withType<JavaCompile>().configureEach {
 tasks.withType<Jar>().configureEach {
     isPreserveFileTimestamps = false
     isReproducibleFileOrder = true
-    manifest.attributes["Automatic-Module-Name"] = "org.scriptgd.justclang"
+    manifest.attributes["Automatic-Module-Name"] = "gd.script.justclang"
     from(files("LICENSE", "COPYING", "THIRD_PARTY_NOTICES.md")) {
         into("META-INF/justclang/licenses")
     }
@@ -102,7 +102,7 @@ val apiSmoke by tasks.registering(JavaExec::class) {
     description = "Checks target selection, request validation and compiler/linker argument construction."
     group = "verification"
     dependsOn(tasks.testClasses)
-    mainClass = "org.scriptgd.justclang.ApiSmoke"
+    mainClass = "gd.script.justclang.ApiSmoke"
     javaLauncher = jdk25
     classpath = testSources.runtimeClasspath
 }
@@ -112,7 +112,7 @@ tasks.register<JavaExec>("nativeSmoke") {
     description = "Runs the integration checks against an explicitly supplied native library."
     group = "verification"
     dependsOn(tasks.testClasses)
-    mainClass = "org.scriptgd.justclang.NativeSmoke"
+    mainClass = "gd.script.justclang.NativeSmoke"
     javaLauncher = jdk25
     classpath = testSources.runtimeClasspath
     jvmArgs("--enable-native-access=ALL-UNNAMED")
@@ -127,7 +127,7 @@ tasks.register<JavaExec>("packageSmoke") {
     description = "Runs integration checks with the assembled JAR as the library on the classpath."
     group = "verification"
     dependsOn(tasks.testClasses)
-    mainClass = "org.scriptgd.justclang.NativeSmoke"
+    mainClass = "gd.script.justclang.NativeSmoke"
     javaLauncher = jdk25
     jvmArgs("--enable-native-access=ALL-UNNAMED")
     val selectedJar = providers.gradleProperty("distributionJar")

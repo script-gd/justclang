@@ -6,7 +6,7 @@ source ./jitpack-release.env
 : "${GROUP:?JitPack did not supply the group ID}"
 : "${ARTIFACT:?JitPack did not supply the artifact ID}"
 : "${VERSION:?JitPack did not supply the version}"
-if [[ "$GROUP" != com.github.script-gd || "$ARTIFACT" != justclang ]]; then
+if [[ "$ARTIFACT" != justclang || ( "$GROUP" != gd.script && "$GROUP" != com.github.script-gd ) ]]; then
     echo "Build this release as com.github.script-gd:justclang:$JUSTCLANG_RELEASE_VERSION" >&2
     exit 2
 fi

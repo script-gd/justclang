@@ -485,7 +485,7 @@ Result runSerialized(jint operation, const std::vector<std::string> &args) {
 } // namespace
 
 extern "C" JNIEXPORT jobjectArray JNICALL
-Java_org_scriptgd_justclang_NativeBridge_run(JNIEnv *env, jclass, jint operation,
+Java_gd_script_justclang_NativeBridge_run(JNIEnv *env, jclass, jint operation,
                                            jobjectArray inputs, jstring executable) {
     try {
         if (!inputs) return javaResult(env, {2, true, "Missing argument array"});

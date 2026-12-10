@@ -1,4 +1,4 @@
-package org.scriptgd.justclang;
+package gd.script.justclang;
 
 import java.io.IOException;
 import java.nio.file.Path;
@@ -10,7 +10,7 @@ import java.util.Objects;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-import org.scriptgd.justclang.internal.BundledArchives;
+import gd.script.justclang.internal.BundledArchives;
 
 /** In-process C compilation and LLD linking through the JustClang JNI library. */
 public final class JustClang {

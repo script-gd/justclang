@@ -4,7 +4,7 @@ Compile C, create static archives, and link native libraries and executables in 
 
 ## Install
 
-Use JitPack or download the fat JAR. [0.1.1 release](https://github.com/script-gd/justclang/releases/tag/0.1.1)
+Use JitPack or download the fat JAR. [Releases](https://github.com/script-gd/justclang/releases)
 
 ```kotlin
 repositories {
@@ -14,7 +14,7 @@ repositories {
 }
 
 dependencies {
-    implementation("com.github.script-gd:justclang:e262d4bdc098")
+    implementation("com.github.script-gd:justclang:0.1.2")
 }
 ```
 
@@ -27,7 +27,7 @@ This example produces a Linux x64 shared library from `example.c`.
 ```java
 import java.nio.file.Path;
 import java.util.List;
-import org.scriptgd.justclang.*;
+import gd.script.justclang.*;
 
 var clang = JustClang.open();
 var target = Target.LINUX_X64;
