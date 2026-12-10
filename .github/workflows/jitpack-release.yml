@@ -7,8 +7,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  actions: read
-  contents: write
+  contents: read
 
 concurrency:
   group: justclang-jitpack-release
@@ -18,14 +17,21 @@ jobs:
   release:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
+    permissions:
+      actions: read
+      contents: write
+    outputs:
+      version: ${{ steps.package.outputs.version }}
+      jar_sha256: ${{ steps.package.outputs.jar_sha256 }}
+      jar_bytes: ${{ steps.package.outputs.jar_bytes }}
     steps:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Verify the build provenance and publish the prerelease
+      - name: Verify native and resource provenance
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -36,94 +42,120 @@ jobs:
           [[ "$JUSTCLANG_RELEASE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           [[ "$JUSTCLANG_CI_RUN" =~ ^[0-9]+$ ]]
           [[ "$JUSTCLANG_CI_SHA" =~ ^[0-9a-f]{40}$ ]]
-          [[ "$JUSTCLANG_JAR_SHA256" =~ ^[0-9a-f]{64}$ ]]
 
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$JUSTCLANG_CI_RUN" |
-            jq -e --arg sha "$JUSTCLANG_CI_SHA" --arg repo "$GITHUB_REPOSITORY" \
-              '.head_sha == $sha and .head_branch == "main" and
-               .head_repository.full_name == $repo and .event == "push" and
-               .status == "completed" and .conclusion == "success" and
-               .path == ".github/workflows/ci.yml"' > /dev/null
+          mkdir release-input
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$JUSTCLANG_CI_RUN" > release-input/ci-run.json
+          jq -e --arg sha "$JUSTCLANG_CI_SHA" --arg repo "$GITHUB_REPOSITORY" \
+            '.head_sha == $sha and .head_branch == "main" and
+             .head_repository.full_name == $repo and .event == "push" and
+             .status == "completed" and .conclusion == "success" and
+             .path == ".github/workflows/ci.yml"' release-input/ci-run.json > /dev/null
 
           git merge-base --is-ancestor "$JUSTCLANG_CI_SHA" "$GITHUB_SHA"
-          git diff --exit-code "$JUSTCLANG_CI_SHA" "$GITHUB_SHA" -- \
-            build.gradle.kts settings.gradle.kts gradle/ gradlew gradlew.bat \
-            src/ native/ resources/ 'scripts/package*.py'
-
-          if [[ -n "${JUSTCLANG_RETAG_RELEASE_ID:-}" ]]; then
-            [[ "$JUSTCLANG_RETAG_RELEASE_ID" =~ ^[0-9]+$ ]]
-            [[ "$JUSTCLANG_RETAG_OLD_SHA" =~ ^[0-9a-f]{40}$ ]]
-            old_tag="v$JUSTCLANG_RELEASE_VERSION"
-            old_ref="$(git ls-remote --refs origin "refs/tags/$old_tag")"
-            if [[ -n "$old_ref" && "${old_ref%%$'\t'*}" != "$JUSTCLANG_RETAG_OLD_SHA" ]]; then
-              echo "::error::Old release tag points to an unexpected commit."
-              exit 1
-            fi
-            release="repos/$GITHUB_REPOSITORY/releases/$JUSTCLANG_RETAG_RELEASE_ID"
-            gh api "$release" > release-before.json
-            jq -e --arg old "$old_tag" --arg new "$JUSTCLANG_RELEASE_VERSION" \
-              --arg digest "sha256:$JUSTCLANG_JAR_SHA256" \
-              '.draft == false and .immutable == false and
-               (.tag_name == $old or .tag_name == $new) and
-               any(.assets[]; .name == "justclang-all.jar" and .digest == $digest)' \
-              release-before.json > /dev/null
-
-            new_ref="$(git ls-remote --refs origin "refs/tags/$JUSTCLANG_RELEASE_VERSION")"
-            if [[ -z "$new_ref" ]]; then
-              gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" \
-                -f "ref=refs/tags/$JUSTCLANG_RELEASE_VERSION" -f "sha=$GITHUB_SHA" > /dev/null
-            elif [[ "${new_ref%%$'\t'*}" != "$GITHUB_SHA" ]]; then
-              echo "::error::The new tag points to an unexpected commit."
-              exit 1
-            fi
-
-            if [[ "$(jq -r '.tag_name' release-before.json)" == "$old_tag" ]]; then
-              gh api --method PATCH "$release" -f "tag_name=$JUSTCLANG_RELEASE_VERSION" \
-                -f "target_commitish=$GITHUB_SHA" -f "name=JustClang $JUSTCLANG_RELEASE_VERSION" > /dev/null
-            fi
-            gh api "repos/$GITHUB_REPOSITORY/releases/tags/$JUSTCLANG_RELEASE_VERSION" > release-after.json
-            jq -e --argjson id "$JUSTCLANG_RETAG_RELEASE_ID" '.id == $id' release-after.json > /dev/null
-            for phase in before after; do
-              jq -S '.assets | map({id, name, size, digest}) | sort_by(.id)' \
-                "release-$phase.json" > "assets-$phase.json"
-            done
-            cmp assets-before.json assets-after.json
-            if [[ -n "$old_ref" ]]; then
-              gh api --method DELETE "repos/$GITHUB_REPOSITORY/git/refs/tags/$old_tag"
-            fi
-            exit 0
-          fi
-
+          git diff --exit-code "$JUSTCLANG_CI_SHA" "$GITHUB_SHA" -- native/ resources/
           existing_tag="$(git ls-remote --refs origin "refs/tags/$JUSTCLANG_RELEASE_VERSION")"
           if [[ -n "$existing_tag" ]]; then
             echo "::error::Tag $JUSTCLANG_RELEASE_VERSION already exists."
             exit 1
           fi
 
-          gh run download "$JUSTCLANG_CI_RUN" --name justclang-all-jar --dir release-input/fat
-          gh run download "$JUSTCLANG_CI_RUN" --name justclang-sources --dir release-input/source
+          gh run download "$JUSTCLANG_CI_RUN" --dir release-input/native \
+            --name justclang-native-linux-x64 --name justclang-native-linux-arm64 \
+            --name justclang-native-macos-x64 --name justclang-native-macos-arm64 \
+            --name justclang-native-windows-x64 --name justclang-native-windows-arm64
+          gh run download "$JUSTCLANG_CI_RUN" --dir release-input/resources \
+            --name justclang-cross-resources
+          test -s release-input/resources/resources-shared.zip
+          test -s release-input/resources/sources/zig-0.15.2.tar.xz
+          test -s release-input/resources/sources/SOURCES.json
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: gradle
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+
+      - name: Build and test the current Java code and distribution JARs
+        id: package
+        shell: bash
+        run: |
+          set -euo pipefail
+          source ./jitpack-release.env
+          python - <<'PY'
+          from pathlib import Path
+
+          incoming = Path("release-input/native")
+          hosts = ("linux-x64", "linux-arm64", "macos-x64", "macos-arm64", "windows-x64", "windows-arm64")
+          paths = {host: incoming / f"justclang-native-{host}" for host in hosts}
+          if set(incoming.iterdir()) != set(paths.values()):
+              raise RuntimeError("Expected exactly six verified native artifact directories")
+          stage = Path("native-stage")
+          stage.mkdir()
+          for host, source in paths.items():
+              if not source.is_dir() or not (source / "metadata.json").is_file():
+                  raise RuntimeError(f"Missing native artifact or build metadata for {host}")
+              source.rename(stage / host)
+          PY
+
+          ./gradlew --no-daemon check fatJar \
+            "-PnativeRoot=$GITHUB_WORKSPACE/native-stage" \
+            "-PresourcesZip=$GITHUB_WORKSPACE/release-input/resources/resources-shared.zip"
+
           shopt -s nullglob
-          jars=(release-input/fat/*-all.jar)
-          if [[ ${#jars[@]} -ne 1 ]]; then
-            echo '::error::Expected one all-in-one JAR in justclang-all-jar.'
+          jars=(build/libs/justclang-*-all.jar)
+          if [[ ${#jars[@]} -ne 1 ]] || [[ ! -s "${jars[0]}" ]]; then
+            echo '::error::Expected exactly one fresh all-in-one JAR.'
             exit 1
           fi
-
-          mkdir release-assets
+          mkdir release-assets release-check
           cp "${jars[0]}" release-assets/justclang-all.jar
-          printf '%s  justclang-all.jar\n' "$JUSTCLANG_JAR_SHA256" > release-assets/justclang-all.jar.sha256
+          bash scripts/trim.sh release-assets/justclang-all.jar linux-x64 release-check/justclang-linux-x64.jar
+          for jar in release-assets/justclang-all.jar release-check/justclang-linux-x64.jar; do
+            ./gradlew --no-daemon packageSmoke "-PdistributionJar=$GITHUB_WORKSPACE/$jar"
+          done
+
+          (cd release-assets && sha256sum justclang-all.jar > justclang-all.jar.sha256)
+          read -r jar_sha256 _ < release-assets/justclang-all.jar.sha256
+          jar_bytes="$(stat -c '%s' release-assets/justclang-all.jar)"
+          {
+            printf 'version=%s\n' "$JUSTCLANG_RELEASE_VERSION"
+            printf 'jar_sha256=%s\n' "$jar_sha256"
+            printf 'jar_bytes=%s\n' "$jar_bytes"
+          } >> "$GITHUB_OUTPUT"
+          {
+            printf 'All-in-one JAR: %s B, SHA-256 %s\n\n' "$jar_bytes" "$jar_sha256"
+            printf 'Linux x64 trimmed JAR: %s B\n' "$(stat -c '%s' release-check/justclang-linux-x64.jar)"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          git archive --format=tar.gz --prefix=justclang/ \
+            --output=release-assets/justclang-source.tar.gz "$GITHUB_SHA"
+          cp release-input/resources/sources/{zig-0.15.2.tar.xz,SOURCES.json} release-assets/
+
+      - name: Publish the verified release and corresponding sources
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          source ./jitpack-release.env
           (cd release-assets && sha256sum --check justclang-all.jar.sha256)
-          cp release-input/source/justclang-source.tar.gz release-assets/
-          cp release-input/source/sources/zig-0.15.2.tar.xz release-assets/
-          cp release-input/source/sources/SOURCES.json release-assets/
-          test -s release-assets/justclang-source.tar.gz
-          test -s release-assets/zig-0.15.2.tar.xz
-          test -s release-assets/SOURCES.json
+          existing_tag="$(git ls-remote --refs origin "refs/tags/$JUSTCLANG_RELEASE_VERSION")"
+          if [[ -n "$existing_tag" ]]; then
+            echo "::error::Tag $JUSTCLANG_RELEASE_VERSION already exists."
+            exit 1
+          fi
 
           cat > release-notes.md <<EOF
           JustClang all-in-one JAR with six native host libraries and shared C cross-compilation resources. Requires Java 25.
 
-          Built and tested at $JUSTCLANG_CI_SHA in [GitHub Actions run $JUSTCLANG_CI_RUN]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$JUSTCLANG_CI_RUN). This release includes the corresponding project and Zig source archives.
+          The Java library and both JAR smoke tests were built at $GITHUB_SHA in [release run $GITHUB_RUN_ID]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID).
+          Native libraries and cross-compilation resources were built at $JUSTCLANG_CI_SHA in [CI run $JUSTCLANG_CI_RUN]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$JUSTCLANG_CI_RUN).
+
+          This release includes the corresponding project and Zig source archives.
           EOF
 
           gh release create "$JUSTCLANG_RELEASE_VERSION" \
@@ -132,5 +164,54 @@ jobs:
             release-assets/justclang-source.tar.gz \
             release-assets/zig-0.15.2.tar.xz \
             release-assets/SOURCES.json \
-            --target "$GITHUB_SHA" --prerelease --latest=false \
+            --target "$GITHUB_SHA" --latest \
             --title "JustClang $JUSTCLANG_RELEASE_VERSION" --notes-file release-notes.md
+
+  verify-jitpack:
+    name: Verify the published JitPack artifact
+    needs: release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions: {}
+    env:
+      VERSION: ${{ needs.release.outputs.version }}
+      JAR_SHA256: ${{ needs.release.outputs.jar_sha256 }}
+      JAR_BYTES: ${{ needs.release.outputs.jar_bytes }}
+    steps:
+      - name: Resolve the new Maven coordinate and verify the downloaded bytes
+        shell: bash
+        run: |
+          set -euo pipefail
+          base="https://jitpack.io/com/github/script-gd/justclang/$VERSION/justclang-$VERSION"
+          deadline=$((SECONDS + 900))
+          until curl --fail --location --silent --show-error --connect-timeout 10 \
+                     --max-time 60 "$base.pom" --output jitpack.pom; do
+            if (( SECONDS >= deadline )); then
+              echo "::error::JitPack POM did not become available for $VERSION."
+              exit 1
+            fi
+            sleep 15
+          done
+          python3 - "$VERSION" <<'PY'
+          import sys
+          import xml.etree.ElementTree as xml
+
+          pom = xml.parse("jitpack.pom").getroot()
+          fields = ("groupId", "artifactId", "version")
+          actual = tuple((pom.findtext(f"{{*}}{field}") or "").strip() for field in fields)
+          expected = ("com.github.script-gd", "justclang", sys.argv[1])
+          if actual != expected:
+              raise RuntimeError(f"Unexpected Maven coordinate in JitPack POM: {actual}")
+          PY
+          status="https://jitpack.io/api/builds/com.github.script-gd/justclang/$VERSION"
+          if curl --fail --location --silent --show-error --connect-timeout 10 \
+                  --max-time 30 "$status" --output jitpack-status.json \
+              && jq -e '.commit | strings | test("^[0-9a-f]{40}$")' jitpack-status.json > /dev/null; then
+            jq -e --arg sha "$GITHUB_SHA" '.commit == $sha' jitpack-status.json > /dev/null
+          fi
+          curl --fail --location --silent --show-error --connect-timeout 10 \
+            --max-time 180 --retry 3 --retry-max-time 240 "$base.jar" --output justclang-jitpack.jar
+          printf '%s  justclang-jitpack.jar\n' "$JAR_SHA256" | sha256sum --check -
+          test "$(stat -c '%s' justclang-jitpack.jar)" = "$JAR_BYTES"
+          printf 'JitPack com.github.script-gd:justclang:%s matched the released JAR (%s B, SHA-256 %s).\n' \
+            "$VERSION" "$JAR_BYTES" "$JAR_SHA256" | tee -a "$GITHUB_STEP_SUMMARY"

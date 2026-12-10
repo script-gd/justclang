@@ -11,8 +11,7 @@ if [[ "$GROUP" != com.github.script-gd || "$ARTIFACT" != justclang ||
     echo "Build this release as com.github.script-gd:justclang:$JUSTCLANG_RELEASE_VERSION" >&2
     exit 2
 fi
-if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ||
-      ! "$JUSTCLANG_JAR_SHA256" =~ ^[a-f0-9]{64}$ ]]; then
+if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
     echo "Invalid JustClang release manifest" >&2
     exit 2
 fi
@@ -22,10 +21,18 @@ mkdir -p "$work"
 binary="$work/justclang-all.jar"
 sources="$work/justclang-sources.jar"
 pom="$work/pom.xml"
+release="https://github.com/script-gd/justclang/releases/download/$VERSION"
+curl --fail --silent --show-error --location --retry 3 --connect-timeout 20 --max-time 60 \
+    "$release/justclang-all.jar.sha256" --output "$work/justclang-all.jar.sha256"
+read -r digest asset extra < "$work/justclang-all.jar.sha256"
+if [[ ! "$digest" =~ ^[a-f0-9]{64}$ || "$asset" != justclang-all.jar || -n "$extra" ]]; then
+    echo "Invalid JustClang release checksum" >&2
+    exit 2
+fi
 curl --fail --silent --show-error --location --retry 3 --connect-timeout 20 --max-time 360 \
-    "https://github.com/script-gd/justclang/releases/download/$VERSION/justclang-all.jar" \
+    "$release/justclang-all.jar" \
     --output "$binary.download"
-printf '%s  %s\n' "$JUSTCLANG_JAR_SHA256" "$binary.download" | sha256sum --check
+printf '%s  %s\n' "$digest" "$binary.download" | sha256sum --check
 mv "$binary.download" "$binary"
 jar --create --file "$sources" -C src/main/java . LICENSE COPYING THIRD_PARTY_NOTICES.md
 

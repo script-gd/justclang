@@ -24,7 +24,7 @@ public final class JustClang {
     private final BundledArchives archives;
     private final Map<Target, ResolvedToolchain> bundledToolchains = new EnumMap<>(Target.class);
     private final Path nativeLibrary;
-    private final Path clangExecutable;
+    private final String compilerIdentity;
 
     private JustClang(Configuration configuration) throws IOException {
         this.configuration = Objects.requireNonNull(configuration, "configuration");
@@ -32,10 +32,9 @@ public final class JustClang {
         Path configured = configuration.nativeLibrary();
         nativeLibrary = NativeBridge.load(configured != null
                 ? configured : archives.nativeLibrary(Target.host()));
-        clangExecutable = configuration.clangExecutable() != null
-                ? configuration.clangExecutable()
-                : nativeLibrary.resolveSibling(Target.host().family() == Target.Family.WINDOWS
-                        ? "clang.exe" : "clang");
+        // Clang's in-process driver resolves relative toolchain paths against this identity.
+        compilerIdentity = nativeLibrary.resolveSibling(Target.host().family() == Target.Family.WINDOWS
+                ? "clang.exe" : "clang").toString();
     }
 
     /** Loads the bundled native library for this JVM. */
@@ -49,8 +48,6 @@ public final class JustClang {
     }
 
     public Path nativeLibrary() { return nativeLibrary; }
-
-    public Path clangExecutable() { return clangExecutable; }
 
     /** Resolves any explicitly configured or bundled resources for a target. */
     public Toolchain toolchain(Target target) throws IOException {
@@ -100,14 +97,14 @@ public final class JustClang {
         var resolved = resolve(request.target(), request.toolchain());
         var profile = resolved.profile();
         if (profile == null || profile.compileArguments().isEmpty()) {
-            return runClang(compileArguments(request, resolved.paths()));
+            return invoke(CLANG, compileArguments(request, resolved.paths()), compilerIdentity);
         }
         var arguments = expandProfile(profile.compileArguments(),
                 Map.of("resource_dir", profilePath(profile.resourceDir()),
                        "target_root", profilePath(profile.sysroot())), List.of());
         arguments.addAll(request.arguments());
         addCompileOperation(arguments, request, profile.clangTarget());
-        return runClang(arguments);
+        return invoke(CLANG, arguments, compilerIdentity);
     }
 
     /**
@@ -123,10 +120,10 @@ public final class JustClang {
             var template = request.kind() == OutputKind.SHARED_LIBRARY
                     ? profile.sharedLinkArguments() : profile.executableLinkArguments();
             if (!template.isEmpty()) {
-                return runLinker(flavor(request.target()), profileLinkArguments(request, profile, template));
+                return invokeLinker(request.target(), profileLinkArguments(request, profile, template));
             }
         }
-        return runLinker(flavor(request.target()), linkArguments(request, resolved.paths()));
+        return invokeLinker(request.target(), linkArguments(request, resolved.paths()));
     }
 
     private static List<String> profileLinkArguments(
@@ -191,31 +188,25 @@ public final class JustClang {
         return invoke(ARCHIVE, arguments, format);
     }
 
-    /** Runs an in-process Clang driver request. Pass arguments without argv[0]. */
-    public ToolResult runClang(List<String> arguments) {
-        return runClang(clangExecutable, arguments);
-    }
-
-    /** Runs Clang with a per-invocation driver executable identity. */
-    public ToolResult runClang(Path executable, List<String> arguments) {
-        return invoke(CLANG, arguments, Options.path(executable).toString());
-    }
-
-    /**
-     * Runs the selected native LLD driver. Pass raw platform linker arguments
-     * without argv[0]. JustClang never sends these strings to a shell.
-     */
-    public ToolResult runLinker(LinkerFlavor flavor, List<String> arguments) {
-        Objects.requireNonNull(flavor, "flavor");
-        var args = new ArrayList<String>(arguments.size() + 1);
-        args.add(flavor.executable());
+    private static ToolResult invokeLinker(Target target, List<String> arguments) {
+        String driver = switch (target.family()) {
+            case LINUX -> "ld.lld";
+            case MACOS -> "ld64.lld";
+            case WINDOWS -> "lld-link";
+        };
+        var args = new ArrayList<String>(arguments.size() + 2);
+        args.add(driver);
+        if (target.family() == Target.Family.WINDOWS) {
+            // COFF otherwise adds command-line arguments from LINK and _LINK_.
+            args.add("/lldignoreenv");
+        }
         args.addAll(arguments);
-        return invoke(LLD, args, flavor.executable());
+        return invoke(LLD, args, driver);
     }
 
-    private static ToolResult invoke(int operation, List<String> arguments, String executable) {
+    private static ToolResult invoke(int operation, List<String> arguments, String identity) {
         String[] nativeResult = NativeBridge.run(operation,
-                Options.arguments(arguments).toArray(String[]::new), Options.argument(executable));
+                Options.arguments(arguments).toArray(String[]::new), Options.argument(identity));
         if (nativeResult == null || nativeResult.length != 3
                 || nativeResult[0] == null || nativeResult[2] == null
                 || !("true".equals(nativeResult[1]) || "false".equals(nativeResult[1]))) {
@@ -314,13 +305,5 @@ public final class JustClang {
         } else {
             args.addAll(List.of("-L", path.toString()));
         }
-    }
-
-    private static LinkerFlavor flavor(Target target) {
-        return switch (target.family()) {
-            case LINUX -> LinkerFlavor.ELF;
-            case MACOS -> LinkerFlavor.MACH_O;
-            case WINDOWS -> LinkerFlavor.COFF;
-        };
     }
 }

@@ -51,7 +51,7 @@ Zig 源码的 SHA-256 为
 ./gradlew fatJar -PnativeRoot=native-stage \
   -PresourcesZip=resource-stage/resources-shared.zip
 ./gradlew packageSmoke \
-  -PdistributionJar="$PWD/build/libs/justclang-0.1.0-SNAPSHOT-all.jar"
+  -PdistributionJar="$PWD/build/libs/justclang-0.1.1-all.jar"
 ```
 
 在同一 staging 目录下，每个宿主独占一个目录，包含该宿主动态库及

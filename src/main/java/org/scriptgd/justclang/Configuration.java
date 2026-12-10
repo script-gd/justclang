@@ -8,7 +8,6 @@ import java.util.Objects;
 /** Controls native library loading and discovery of target resources. */
 public final class Configuration {
     private final Path nativeLibrary;
-    private final Path clangExecutable;
     private final Path cacheDirectory;
     private final boolean bundledNative;
     private final boolean bundledResources;
@@ -16,7 +15,6 @@ public final class Configuration {
 
     private Configuration(Builder builder) {
         nativeLibrary = Options.optionalPath(builder.nativeLibrary);
-        clangExecutable = Options.optionalPath(builder.clangExecutable);
         cacheDirectory = Options.optionalPath(builder.cacheDirectory);
         bundledNative = builder.bundledNative;
         bundledResources = builder.bundledResources;
@@ -30,7 +28,6 @@ public final class Configuration {
     public static Builder builder() { return new Builder(); }
 
     public Path nativeLibrary() { return nativeLibrary; }
-    public Path clangExecutable() { return clangExecutable; }
     public Path cacheDirectory() { return cacheDirectory; }
     public boolean useBundledNative() { return bundledNative; }
     public boolean useBundledResources() { return bundledResources; }
@@ -38,7 +35,6 @@ public final class Configuration {
 
     public static final class Builder {
         private Path nativeLibrary;
-        private Path clangExecutable;
         private Path cacheDirectory;
         private boolean bundledNative = true;
         private boolean bundledResources = true;
@@ -49,15 +45,6 @@ public final class Configuration {
         /** Loads this JNI library without looking up a bundled host library. */
         public Builder nativeLibrary(Path path) {
             nativeLibrary = Objects.requireNonNull(path);
-            return this;
-        }
-
-        /**
-         * Sets the executable identity used by Clang's driver for relative
-         * discovery. This path is never executed and may be synthetic.
-         */
-        public Builder clangExecutable(Path path) {
-            clangExecutable = Objects.requireNonNull(path);
             return this;
         }
 
