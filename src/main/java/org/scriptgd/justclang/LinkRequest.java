@@ -43,7 +43,7 @@ public record LinkRequest(
         this(target, kind, output, inputs, null, List.of());
     }
 
-    private static void validateArguments(Target target, List<String> arguments) {
+    static void validateArguments(Target target, List<String> arguments) {
         for (int i = 0; i < arguments.size(); i++) {
             String argument = arguments.get(i);
             if (argument.startsWith("@")) {

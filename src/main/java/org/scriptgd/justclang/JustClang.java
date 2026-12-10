@@ -189,6 +189,10 @@ public final class JustClang {
     }
 
     private static ToolResult invokeLinker(Target target, List<String> arguments) {
+        // COFF and ELF inspect paths and options in the same argument list.
+        if (target.family() != Target.Family.MACOS) {
+            LinkRequest.validateArguments(target, arguments);
+        }
         String driver = switch (target.family()) {
             case LINUX -> "ld.lld";
             case MACOS -> "ld64.lld";
