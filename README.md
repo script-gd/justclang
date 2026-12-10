@@ -4,6 +4,8 @@ Compile C, create static archives, and link native libraries and executables in 
 
 ## Install
 
+Use JitPack or download the fat JAR. [0.1.1 release](https://github.com/script-gd/justclang/releases/tag/0.1.1)
+
 ```kotlin
 repositories {
     maven("https://jitpack.io") {
@@ -12,7 +14,7 @@ repositories {
 }
 
 dependencies {
-    implementation("com.github.script-gd:justclang:0.1.1")
+    implementation("com.github.script-gd:justclang:e262d4bdc098")
 }
 ```
 
