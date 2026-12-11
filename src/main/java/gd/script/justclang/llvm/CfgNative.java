@@ -18,6 +18,7 @@ final class CfgNative {
 
     static native long[] uses(long value);
     static native long useValue(long expected, long user, int index);
+    static native boolean isCallee(long call, long expected, long user, int index);
     static native void replaceUses(long expected, long replacement, long[] slots);
     static native int numIncoming(long phi);
     static native long incomingValue(long phi, int index);

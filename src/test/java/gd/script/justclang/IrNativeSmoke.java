@@ -10,6 +10,7 @@ import gd.script.justclang.llvm.ConstantFP;
 import gd.script.justclang.llvm.ConstantInt;
 import gd.script.justclang.llvm.DominatorTree;
 import gd.script.justclang.llvm.Function;
+import gd.script.justclang.llvm.FunctionPassManager;
 import gd.script.justclang.llvm.FunctionType;
 import gd.script.justclang.llvm.GlobalVariable;
 import gd.script.justclang.llvm.IRBuilder;
@@ -18,12 +19,14 @@ import gd.script.justclang.llvm.IntegerType;
 import gd.script.justclang.llvm.IntPredicate;
 import gd.script.justclang.llvm.Linkage;
 import gd.script.justclang.llvm.Linker;
+import gd.script.justclang.llvm.LocalTransform;
 import gd.script.justclang.llvm.LoopInfo;
 import gd.script.justclang.llvm.MDNode;
 import gd.script.justclang.llvm.MDString;
 import gd.script.justclang.llvm.Module;
 import gd.script.justclang.llvm.OptimizationLevel;
 import gd.script.justclang.llvm.PassBuilder;
+import gd.script.justclang.llvm.PreservedAnalyses;
 import gd.script.justclang.llvm.StructType;
 import gd.script.justclang.llvm.SyncScope;
 import gd.script.justclang.llvm.Type;
@@ -57,6 +60,10 @@ final class IrNativeSmoke {
         testModuleLinking(clang, work);
         IrBuilderSmoke.run(clang);
         IrExtendedSmoke.run(clang, work);
+        IrJavaPassSmoke.run(clang, work);
+        FunctionAnalysisSmoke.run(clang);
+        IrLocalTransformSmoke.run(clang, work);
+        IrCfgTransformSmoke.run(clang);
         System.out.println("JustClang LLVM Java object model, lifecycle and optimization OK");
     }
 
@@ -611,12 +618,21 @@ final class IrNativeSmoke {
             var result = builder.createPHI(i32, 2, "result");
             result.addIncoming(increment, positive);
             result.addIncoming(absolute, negative);
-            builder.createRet(result);
+            var neutral = (Instruction) builder.createAdd(result, zero, "neutral");
+            builder.createRet(neutral);
             module.verify();
             Path before = work.resolve("java before optimization.ll");
             module.write(before, IrFormat.TEXT);
             String unoptimized = Files.readString(before);
             check(unoptimized.contains("alloca") && unoptimized.contains("phi i32"), "memory and control flow IR");
+            new FunctionPassManager().addPass((current, analyses) -> {
+                var replacement = LocalTransform.simplifyInstruction(neutral);
+                check(result.equals(replacement), "Java pass simplified the neutral add");
+                neutral.replaceAllUsesWith(replacement);
+                neutral.eraseFromParent();
+                return PreservedAnalyses.preserveCFGAnalyses();
+            }).run(function);
+            check(!module.print().contains("%neutral"), "Java pass removed the redundant instruction");
             PassBuilder.forModule(module).buildPerModuleDefaultPipeline(OptimizationLevel.O2).run(module);
             module.verify();
             Path after = work.resolve("java after optimization.ll");

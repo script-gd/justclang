@@ -47,9 +47,10 @@ public final class IRBuilder implements AutoCloseable {
     }
 
     @Override
-    public synchronized void close() {
-        if (handle != 0) {
-            BuilderNative.dispose(handle);
+    public void close() {
+        long owned = handle;
+        if (owned != 0) {
+            BuilderNative.dispose(owned);
             handle = 0;
         }
     }

@@ -5,6 +5,7 @@
 #include <llvm/IR/DIBuilder.h>
 #include <llvm/IR/DebugInfoMetadata.h>
 #include <llvm/IR/Module.h>
+#include <algorithm>
 #include <limits>
 #include <unordered_map>
 #include <unordered_set>
@@ -111,11 +112,14 @@ void JNICALL finalizeBuilder(JNIEnv *env, jclass, jlong moduleId, jlong id) {
     guarded(env, [&] { finalize(lookup(module(moduleId), id, false)); });
 }
 
-void JNICALL closeBuilder(JNIEnv *env, jclass, jlong moduleId, jlong id) {
+void JNICALL closeBuilder(JNIEnv *env, jclass, jlong id) {
     guarded(env, [&] {
-        auto &m = module(moduleId);
-        finalize(lookup(m, id, false));
-        debugBuilders().entries.erase(&m);
+        auto &entries = debugBuilders().entries;
+        auto found = std::find_if(entries.begin(), entries.end(),
+                                  [id](const auto &item) { return item.second.id == id; });
+        if (found == entries.end()) return;
+        finalize(found->second);
+        entries.erase(found);
     });
 }
 
@@ -556,7 +560,7 @@ bool registerDebug(JNIEnv *env) {
     const JNINativeMethod methods[] = {
         IR_JNI_METHOD("openBuilder", "(JJ)J", openBuilder),
         IR_JNI_METHOD("finalizeBuilder", "(JJ)V", finalizeBuilder),
-        IR_JNI_METHOD("closeBuilder", "(JJ)V", closeBuilder),
+        IR_JNI_METHOD("closeBuilder", "(J)V", closeBuilder),
         IR_JNI_METHOD("finalizeSubprogram", "(JJJ)V", finalizeSubprogram),
         IR_JNI_METHOD("enableDwarf", "(JJI)V", enableDwarf),
         IR_JNI_METHOD("createFile", "(JJLjava/lang/String;Ljava/lang/String;)J", createFile),

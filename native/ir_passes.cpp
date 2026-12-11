@@ -2,11 +2,10 @@
 #include "ir_internal.h"
 
 #include <llvm/ADT/SmallVector.h>
-#include <llvm/Analysis/LoopInfo.h>
+#include <llvm/Analysis/AssumptionCache.h>
 #include <llvm/Bitcode/BitcodeWriter.h>
 #include <llvm/IR/DiagnosticInfo.h>
 #include <llvm/IR/DiagnosticPrinter.h>
-#include <llvm/IR/Dominators.h>
 #include <llvm/IR/Function.h>
 #include <llvm/IR/Module.h>
 #include <llvm/IR/Verifier.h>
@@ -16,6 +15,7 @@
 #include <llvm/Passes/OptimizationLevel.h>
 #include <llvm/Passes/PassBuilder.h>
 #include <llvm/Support/Error.h>
+#include <llvm/Support/SaveAndRestore.h>
 #include <llvm/Support/SourceMgr.h>
 #include <llvm/Support/raw_ostream.h>
 #include <llvm/Target/TargetMachine.h>
@@ -25,9 +25,13 @@
 #include <iterator>
 #include <limits>
 #include <optional>
+#include <utility>
+#include <variant>
 
 namespace justclang::ir {
 namespace {
+
+thread_local const llvm::Module *activePipelineModule = nullptr;
 
 class DiagnosticCapture final : public llvm::DiagnosticHandler {
 public:
@@ -111,14 +115,6 @@ llvm::Function &asFunction(jlong id) {
     return *f;
 }
 
-llvm::BasicBlock &blockInFunction(jlong id, const llvm::Function &f) {
-    auto *bb = llvm::dyn_cast<llvm::BasicBlock>(&value(id));
-    if (!bb || bb->getParent() != &f) {
-        throw std::invalid_argument("An LLVM block in the requested function is required");
-    }
-    return *bb;
-}
-
 struct Analyses {
     llvm::LoopAnalysisManager loops;
     llvm::FunctionAnalysisManager functions;
@@ -146,20 +142,233 @@ llvm::OptimizationLevel optimizationLevel(jint level) {
     }
 }
 
-template<class Manager>
-void parsePipelines(JNIEnv *env, llvm::PassBuilder &builder, Manager &passes,
-                    jobjectArray pipelines) {
-    if (!pipelines) throw std::invalid_argument("Missing LLVM pass pipelines");
-    const jsize count = env->GetArrayLength(pipelines);
-    for (jsize i = 0; i < count; ++i) {
-        auto entry = static_cast<jstring>(env->GetObjectArrayElement(pipelines, i));
-        if (!entry) throw std::invalid_argument("Missing LLVM pass pipeline");
-        auto pipeline = utf8(env, entry);
-        env->DeleteLocalRef(entry);
-        if (auto error = builder.parsePassPipeline(passes, pipeline)) {
+struct DeleteGlobalRef {
+    JNIEnv *env;
+    void operator()(jobject object) const { env->DeleteGlobalRef(object); }
+};
+
+using Callback = std::unique_ptr<_jobject, DeleteGlobalRef>;
+using FunctionPipeline = std::vector<std::variant<llvm::FunctionPassManager, Callback>>;
+using ModulePipeline = std::vector<std::variant<llvm::ModulePassManager, Callback, FunctionPipeline>>;
+
+template<class Manager, class Plan>
+void flushNativePasses(Manager &passes, Plan &plan) {
+    if (!passes.isEmpty()) {
+        plan.emplace_back(std::move(passes));
+        passes = Manager();
+    }
+}
+
+llvm::PreservedAnalyses preservedAnalyses(jint code) {
+    if (code == 0) return llvm::PreservedAnalyses::none();
+    if (code == 1) return llvm::PreservedAnalyses::all();
+    if (code == 2) {
+        auto preserved = llvm::PreservedAnalyses::none();
+        preserved.preserveSet<llvm::CFGAnalyses>();
+        return preserved;
+    }
+    throw std::invalid_argument("Unknown LLVM analysis preservation result");
+}
+
+class PipelineBindings {
+    JNIEnv *env;
+    jclass pipelineClass;
+    jclass callbackClass;
+    jclass stringClass;
+    jfieldID levelField;
+    jfieldID stepsField;
+    jmethodID invokeMethod;
+
+    void checkException() const {
+        if (env->ExceptionCheck()) throw std::logic_error("Java LLVM pass pipeline failed");
+    }
+
+    jclass findClass(const char *name) const {
+        auto cls = env->FindClass(name);
+        checkException();
+        return cls;
+    }
+
+    jfieldID field(jclass cls, const char *name, const char *type) const {
+        auto id = env->GetFieldID(cls, name, type);
+        checkException();
+        return id;
+    }
+
+    jint level(jobject pipeline) const {
+        if (!pipeline || !env->IsInstanceOf(pipeline, pipelineClass)) {
+            throw std::invalid_argument("An LLVM pass pipeline is required");
+        }
+        return env->GetIntField(pipeline, levelField);
+    }
+
+    template<class AddStep>
+    void readSteps(jobject pipeline, AddStep addStep) const {
+        if (env->EnsureLocalCapacity(1) != JNI_OK) throw std::bad_alloc();
+        auto steps = static_cast<jobjectArray>(env->GetObjectField(pipeline, stepsField));
+        checkException();
+        if (!steps) throw std::invalid_argument("Missing LLVM pass pipeline steps");
+        const auto count = env->GetArrayLength(steps);
+        for (jsize i = 0; i < count; ++i) {
+            if (env->EnsureLocalCapacity(1) != JNI_OK) throw std::bad_alloc();
+            auto step = env->GetObjectArrayElement(steps, i);
+            checkException();
+            if (!step) throw std::invalid_argument("Missing LLVM pass pipeline step");
+            addStep(step);
+            env->DeleteLocalRef(step);
+        }
+        env->DeleteLocalRef(steps);
+    }
+
+    Callback retain(jobject callback) const {
+        auto ref = env->NewGlobalRef(callback);
+        if (!ref) throw std::bad_alloc();
+        return Callback(ref, DeleteGlobalRef{env});
+    }
+
+    template<class Manager>
+    void appendNative(llvm::PassBuilder &builder, Manager &manager, jobject step) const {
+        if (auto error = builder.parsePassPipeline(manager, utf8(env, static_cast<jstring>(step)))) {
             throw std::invalid_argument(llvm::toString(std::move(error)));
         }
     }
+
+public:
+    explicit PipelineBindings(JNIEnv *environment) : env(environment),
+        pipelineClass(findClass("gd/script/justclang/llvm/PassNative$Pipeline")),
+        callbackClass(findClass("gd/script/justclang/llvm/PassNative$Callback")),
+        stringClass(findClass("java/lang/String")),
+        levelField(field(pipelineClass, "level", "I")),
+        stepsField(field(pipelineClass, "steps", "[Ljava/lang/Object;")),
+        invokeMethod(env->GetMethodID(callbackClass, "invoke", "(JJ)I")) {
+        checkException();
+    }
+
+    FunctionPipeline readFunction(llvm::PassBuilder &builder, jobject pipeline) const {
+        FunctionPipeline plan;
+        llvm::FunctionPassManager passes;
+        if (auto optLevel = level(pipeline); optLevel >= 0) {
+            auto opt = optimizationLevel(optLevel);
+            if (opt == llvm::OptimizationLevel::O0) {
+                throw std::invalid_argument("The LLVM function simplification pipeline requires optimization");
+            }
+            passes = builder.buildFunctionSimplificationPipeline(opt, llvm::ThinOrFullLTOPhase::None);
+        }
+        readSteps(pipeline, [&](jobject step) {
+            if (env->IsInstanceOf(step, stringClass)) {
+                appendNative(builder, passes, step);
+            } else if (env->IsInstanceOf(step, callbackClass)) {
+                flushNativePasses(passes, plan);
+                plan.emplace_back(retain(step));
+            } else {
+                throw std::invalid_argument("Unexpected LLVM function pipeline step");
+            }
+        });
+        flushNativePasses(passes, plan);
+        return plan;
+    }
+
+    ModulePipeline readModule(llvm::PassBuilder &builder, jobject pipeline) const {
+        ModulePipeline plan;
+        llvm::ModulePassManager passes;
+        if (auto optLevel = level(pipeline); optLevel >= 0) {
+            auto opt = optimizationLevel(optLevel);
+            passes = opt == llvm::OptimizationLevel::O0
+                ? builder.buildO0DefaultPipeline(opt)
+                : builder.buildPerModuleDefaultPipeline(opt);
+        }
+        readSteps(pipeline, [&](jobject step) {
+            if (env->IsInstanceOf(step, stringClass)) {
+                appendNative(builder, passes, step);
+            } else if (env->IsInstanceOf(step, callbackClass)) {
+                flushNativePasses(passes, plan);
+                plan.emplace_back(retain(step));
+            } else if (env->IsInstanceOf(step, pipelineClass)) {
+                auto functionPlan = readFunction(builder, step);
+                if (functionPlan.empty()) return;
+                if (functionPlan.size() == 1) {
+                    if (auto *native = std::get_if<llvm::FunctionPassManager>(&functionPlan.front())) {
+                        passes.addPass(llvm::createModuleToFunctionPassAdaptor(std::move(*native)));
+                        return;
+                    }
+                }
+                flushNativePasses(passes, plan);
+                plan.emplace_back(std::move(functionPlan));
+            } else {
+                throw std::invalid_argument("Unexpected LLVM module pipeline step");
+            }
+        });
+        flushNativePasses(passes, plan);
+        return plan;
+    }
+
+    llvm::PreservedAnalyses invoke(jobject callback, jlong unit, jlong scope) const {
+        jint code;
+        runIrPassCallback([&] { code = env->CallIntMethod(callback, invokeMethod, unit, scope); });
+        checkException();
+        return preservedAnalyses(code);
+    }
+};
+
+llvm::PreservedAnalyses runFunctionStages(const PipelineBindings &bindings, FunctionPipeline &plan,
+                                         jlong id, llvm::Function &function,
+                                         llvm::FunctionAnalysisManager &analyses,
+                                         const ScopedDiagnostics &diagnostics) {
+    auto preserved = llvm::PreservedAnalyses::all();
+    auto *parent = function.getParent();
+    for (auto &step : plan) {
+        if (auto *passes = std::get_if<llvm::FunctionPassManager>(&step)) {
+            runIrGuarded([&] {
+                preserved.intersect(passes->run(function, analyses));
+                diagnostics.check("LLVM function pass failed");
+            });
+        } else {
+            auto passPreserved = llvm::PreservedAnalyses::none();
+            withFunctionAnalyses(function, analyses, [&](jlong scope) {
+                passPreserved = bindings.invoke(std::get<Callback>(step).get(), id, scope);
+            });
+            runIrGuarded([&] {
+                auto &result = asFunction(id);
+                if (result.getParent() != parent) {
+                    throw std::logic_error("The Java LLVM function pass detached its function");
+                }
+                requireValidFunction(result);
+                diagnostics.check("Java LLVM function pass failed");
+                if (!passPreserved.areAllPreserved()) {
+                    // LLVM keeps this analysis live across invalidation because native
+                    // transforms update it explicitly when they mutate llvm.assume calls.
+                    if (auto *cache = analyses.getCachedResult<llvm::AssumptionAnalysis>(result)) cache->clear();
+                }
+                analyses.invalidate(result, passPreserved);
+                preserved.intersect(std::move(passPreserved));
+            });
+        }
+    }
+    return preserved;
+}
+
+void runFunctionAdaptor(const PipelineBindings &bindings, FunctionPipeline &plan, llvm::Module &m,
+                        Analyses &analyses, const ScopedDiagnostics &diagnostics) {
+    std::vector<jlong> definitions;
+    runIrGuarded([&] {
+        analyses.modules.getResult<llvm::FunctionAnalysisManagerModuleProxy>(m);
+        for (auto &function : m) {
+            if (!function.isDeclaration()) definitions.push_back(rememberValue(&function));
+        }
+    });
+    auto preserved = llvm::PreservedAnalyses::all();
+    for (auto id : definitions) {
+        llvm::Function *function;
+        runIrGuarded([&] { function = &asFunction(id); });
+        preserved.intersect(runFunctionStages(bindings, plan, id, *function, analyses.functions, diagnostics));
+    }
+    runIrGuarded([&] {
+        // Match LLVM's adaptor: invalidate the changed function analyses locally,
+        // then keep the proxy and the individual cached results that survived.
+        preserved.preserveSet<llvm::AllAnalysesOn<llvm::Function>>();
+        preserved.preserve<llvm::FunctionAnalysisManagerModuleProxy>();
+        analyses.modules.invalidate(m, preserved);
+    });
 }
 
 jlong JNICALL parseModule(JNIEnv *env, jclass, jlong ctx, jstring fileName) {
@@ -244,6 +453,8 @@ jstring JNICALL printModule(JNIEnv *env, jclass, jlong id) {
 void JNICALL configureModule(JNIEnv *env, jclass, jlong id, jstring target) {
     guarded(env, [&] {
         auto &m = module(id);
+        if (passPipelineUses(m))
+            throw std::logic_error("The target of an active LLVM pass pipeline cannot change");
         const auto triple = utf8(env, target);
         auto machine = createTargetMachine(triple);
         if (!machine) throw std::invalid_argument("Missing LLVM module target");
@@ -262,30 +473,54 @@ jstring JNICALL moduleDataLayout(JNIEnv *env, jclass, jlong id) {
     });
 }
 
-void JNICALL runModule(JNIEnv *env, jclass, jlong id, jint level, jobjectArray pipelines) {
+void JNICALL runModule(JNIEnv *env, jclass, jlong id, jobject pipeline) {
     guarded(env, [&] {
         auto &m = module(id);
-        requireValidModule(m);
+        llvm::SaveAndRestore<const llvm::Module *> active(activePipelineModule, &m);
+        PipelineBindings bindings(env);
         ScopedDiagnostics diagnostics(m.getContext());
-        auto machine = createTargetMachine(m.getTargetTriple());
+        std::unique_ptr<llvm::TargetMachine> machine;
+        runIrGuarded([&] {
+            requireValidModule(m);
+            machine = createTargetMachine(m.getTargetTriple());
+        });
         llvm::PassBuilder builder(machine.get());
         Analyses analyses(builder);
-        llvm::ModulePassManager passes;
-        if (level >= 0) {
-            auto opt = optimizationLevel(level);
-            passes = opt == llvm::OptimizationLevel::O0
-                ? builder.buildO0DefaultPipeline(opt)
-                : builder.buildPerModuleDefaultPipeline(opt);
+        ModulePipeline plan;
+        runIrGuarded([&] { plan = bindings.readModule(builder, pipeline); });
+        for (auto &step : plan) {
+            if (auto *passes = std::get_if<llvm::ModulePassManager>(&step)) {
+                runIrGuarded([&] {
+                    passes->run(m, analyses.modules);
+                    diagnostics.check("LLVM module pass failed");
+                });
+            } else if (auto *functions = std::get_if<FunctionPipeline>(&step)) {
+                runFunctionAdaptor(bindings, *functions, m, analyses, diagnostics);
+            } else {
+                runIrGuarded([&] {
+                    analyses.modules.getResult<llvm::FunctionAnalysisManagerModuleProxy>(m);
+                });
+                const auto triple = m.getTargetTriple();
+                const auto layout = m.getDataLayoutStr();
+                auto kept = llvm::PreservedAnalyses::none();
+                withFunctionAnalyses(m, analyses.functions, [&](jlong scope) {
+                    kept = bindings.invoke(std::get<Callback>(step).get(), id, scope);
+                });
+                runIrGuarded([&] {
+                    if (m.getTargetTriple() != triple || m.getDataLayoutStr() != layout) {
+                        throw std::logic_error("A Java LLVM module pass cannot change the active pipeline target");
+                    }
+                    requireValidModule(m);
+                    diagnostics.check("Java LLVM module pass failed");
+                    analyses.modules.invalidate(m, kept);
+                });
+            }
         }
-        parsePipelines(env, builder, passes, pipelines);
-        passes.run(m, analyses.modules);
-        diagnostics.check("LLVM module pass failed");
-        requireValidModule(m);
-    });
+        runIrGuarded([&] { requireValidModule(m); });
+    }, runIrPipeline);
 }
 
-void JNICALL runFunction(JNIEnv *env, jclass, jlong id, jlong expectedModule, jint level,
-                         jobjectArray pipelines) {
+void JNICALL runFunction(JNIEnv *env, jclass, jlong id, jlong expectedModule, jobject pipeline) {
     guarded(env, [&] {
         auto &f = asFunction(id);
         auto *m = f.getParent();
@@ -293,24 +528,21 @@ void JNICALL runFunction(JNIEnv *env, jclass, jlong id, jlong expectedModule, ji
             throw std::invalid_argument("The LLVM function must belong to the pass manager's module");
         }
         if (f.isDeclaration()) throw std::invalid_argument("A function definition is required");
-        requireValidModule(*m);
+        llvm::SaveAndRestore<const llvm::Module *> active(activePipelineModule, m);
+        PipelineBindings bindings(env);
         ScopedDiagnostics diagnostics(m->getContext());
-        auto machine = createTargetMachine(m->getTargetTriple());
+        std::unique_ptr<llvm::TargetMachine> machine;
+        runIrGuarded([&] {
+            requireValidModule(*m);
+            machine = createTargetMachine(m->getTargetTriple());
+        });
         llvm::PassBuilder builder(machine.get());
         Analyses analyses(builder);
-        llvm::FunctionPassManager passes;
-        if (level >= 0) {
-            auto opt = optimizationLevel(level);
-            if (opt == llvm::OptimizationLevel::O0) {
-                throw std::invalid_argument("The LLVM function simplification pipeline requires optimization");
-            }
-            passes = builder.buildFunctionSimplificationPipeline(opt, llvm::ThinOrFullLTOPhase::None);
-        }
-        parsePipelines(env, builder, passes, pipelines);
-        passes.run(f, analyses.functions);
-        diagnostics.check("LLVM function pass failed");
-        requireValidModule(*m);
-    });
+        FunctionPipeline plan;
+        runIrGuarded([&] { plan = bindings.readFunction(builder, pipeline); });
+        runFunctionStages(bindings, plan, id, f, analyses.functions, diagnostics);
+        runIrGuarded([&] { requireValidModule(*m); });
+    }, runIrPipeline);
 }
 
 jlong JNICALL linkCopies(JNIEnv *env, jclass, jlong destination, jlong source) {
@@ -340,51 +572,15 @@ jlong JNICALL linkCopies(JNIEnv *env, jclass, jlong destination, jlong source) {
     });
 }
 
-jboolean JNICALL dominates(JNIEnv *env, jclass, jlong fn, jlong first, jlong second) {
-    return guarded(env, [&]() -> jboolean {
-        auto &f = asFunction(fn);
-        auto &a = blockInFunction(first, f);
-        auto &b = blockInFunction(second, f);
-        requireValidFunction(f);
-        return llvm::DominatorTree(f).dominates(&a, &b) ? JNI_TRUE : JNI_FALSE;
-    });
-}
-
-jlong JNICALL immediateDominator(JNIEnv *env, jclass, jlong fn, jlong block) {
-    return guarded(env, [&]() -> jlong {
-        auto &f = asFunction(fn);
-        auto &bb = blockInFunction(block, f);
-        requireValidFunction(f);
-        const llvm::DominatorTree tree(f);
-        const auto *node = tree.getNode(&bb);
-        const auto *idom = node ? node->getIDom() : nullptr;
-        return idom ? rememberValue(idom->getBlock()) : 0;
-    });
-}
-
-jint JNICALL loopDepth(JNIEnv *env, jclass, jlong fn, jlong block) {
-    return guarded(env, [&]() -> jint {
-        auto &f = asFunction(fn);
-        auto &bb = blockInFunction(block, f);
-        requireValidFunction(f);
-        const llvm::DominatorTree tree(f);
-        return static_cast<jint>(llvm::LoopInfo(tree).getLoopDepth(&bb));
-    });
-}
-
-jlong JNICALL loopHeader(JNIEnv *env, jclass, jlong fn, jlong block) {
-    return guarded(env, [&]() -> jlong {
-        auto &f = asFunction(fn);
-        auto &bb = blockInFunction(block, f);
-        requireValidFunction(f);
-        const llvm::DominatorTree tree(f);
-        const llvm::LoopInfo loops(tree);
-        const auto *loop = loops.getLoopFor(&bb);
-        return loop ? rememberValue(loop->getHeader()) : 0;
-    });
-}
-
 } // namespace
+
+bool passPipelineUses(const llvm::Module &module) noexcept {
+    return activePipelineModule == &module;
+}
+
+bool passPipelineUses(const llvm::LLVMContext &context) noexcept {
+    return activePipelineModule && &activePipelineModule->getContext() == &context;
+}
 
 bool registerPasses(JNIEnv *env) {
     const JNINativeMethod methods[] = {
@@ -396,13 +592,9 @@ bool registerPasses(JNIEnv *env) {
         IR_JNI_METHOD("configureModule", "(JLjava/lang/String;)V", configureModule),
         IR_JNI_METHOD("moduleTriple", "(J)Ljava/lang/String;", moduleTriple),
         IR_JNI_METHOD("moduleDataLayout", "(J)Ljava/lang/String;", moduleDataLayout),
-        IR_JNI_METHOD("runModule", "(JI[Ljava/lang/String;)V", runModule),
-        IR_JNI_METHOD("runFunction", "(JJI[Ljava/lang/String;)V", runFunction),
+        IR_JNI_METHOD("runModule", "(JLgd/script/justclang/llvm/PassNative$Pipeline;)V", runModule),
+        IR_JNI_METHOD("runFunction", "(JJLgd/script/justclang/llvm/PassNative$Pipeline;)V", runFunction),
         IR_JNI_METHOD("linkCopies", "(JJ)J", linkCopies),
-        IR_JNI_METHOD("dominates", "(JJJ)Z", dominates),
-        IR_JNI_METHOD("immediateDominator", "(JJ)J", immediateDominator),
-        IR_JNI_METHOD("loopDepth", "(JJ)I", loopDepth),
-        IR_JNI_METHOD("loopHeader", "(JJ)J", loopHeader),
     };
     return registerMethods(env, "gd/script/justclang/llvm/PassNative", methods, std::size(methods));
 }

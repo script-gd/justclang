@@ -20,6 +20,8 @@ Use this checklist when adding a type, instruction, analysis, pass, or native en
 - [ ] Apply the function ABI at declarations and call sites. Validate intrinsic overloads with LLVM's intrinsic registry, and use the module data layout for ABI queries.
 - [ ] Release debug builders before their modules. Finalize debug information before verification, optimization, or serialization.
 - [ ] Use LLVM's new pass manager for module and function pipelines. Register and connect analyses within each native run. Reacquire borrowed IR and analysis state after transformations that can invalidate it.
+- [ ] Run Java pass callbacks synchronously between native stages with the pipeline holding exclusive access. Keep LLVM crash-recovery jump targets within individual native calls. Scope analysis access to the callback and its thread.
+- [ ] Verify IR after Java callbacks and apply their `PreservedAnalyses` to the active LLVM analysis managers. Stop the pipeline on the original Java exception.
 - [ ] Keep native exports and linked components explicit. Measure changes using stripped native libraries and the assembled distribution.
 
 ## Tests
@@ -28,5 +30,6 @@ Use this checklist when adding a type, instruction, analysis, pass, or native en
 - [ ] Exercise type and value creation, instructions, control flow, uses, module I/O, and module and function optimizers. Include cross-context inputs, closed handles, and errors followed by a valid operation. Compare in-memory IR and bitcode with the bytes written to disk.
 - [ ] Check calling conventions, operand bundles, explicit layout, atomics, specialized control flow, and debug metadata through the verifier and a bitcode round trip.
 - [ ] Compile Java-built IR into a native library and executable. Check the binary format and target on all six cross targets, and run the host artifacts.
+- [ ] Mix Java and native passes in both manager types. Check ordering, cache invalidation, expired analysis handles, callback exceptions, and verification before the next pass runs.
 - [ ] Run the GDCC-generated extension fixture through Clang, Java LLVM optimization, JustClang code generation, and LLD. Check the extension entry point and run the Linux x64 extension in Godot.
 - [ ] Run native tests with the six staged libraries. Run the bundled tests with the fat JAR and a host-trimmed JAR. Verify that JVM signal dispositions survive the test operations.

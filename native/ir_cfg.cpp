@@ -206,6 +206,13 @@ jlong JNICALL useValue(JNIEnv *env, jclass, jlong expected, jlong user, jint ind
     return guarded(env, [&] { return rememberValue(checkedUse(user, index, value(expected)).get()); });
 }
 
+jboolean JNICALL isCallee(JNIEnv *env, jclass, jlong call, jlong expected, jlong user, jint index) {
+    return guarded(env, [&]() -> jboolean {
+        const auto &edge = checkedUse(user, index, value(expected));
+        return asValue<CallBase>(call).isCallee(&edge);
+    });
+}
+
 void validateUseReplacement(Use &edge, Value &replacement) {
     auto &user = *edge.getUser();
     if (auto *instruction = dyn_cast<Instruction>(&user)) {
@@ -620,6 +627,7 @@ bool registerCfg(JNIEnv *env) {
         IR_JNI_METHOD("setSuccessor", "(JIJ)V", setSuccessor),
         IR_JNI_METHOD("uses", "(J)[J", useSlots),
         IR_JNI_METHOD("useValue", "(JJI)J", useValue),
+        IR_JNI_METHOD("isCallee", "(JJJI)Z", isCallee),
         IR_JNI_METHOD("replaceUses", "(JJ[J)V", replaceUses),
         IR_JNI_METHOD("numIncoming", "(J)I", numIncoming),
         IR_JNI_METHOD("incomingValue", "(JI)J", incomingValue),

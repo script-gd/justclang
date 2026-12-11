@@ -30,6 +30,12 @@ public abstract class CallBase extends Instruction {
         return Value.wrap(context(), AbiNative.getCalledOperand(handle()));
     }
 
+    /** Returns whether this operand edge is the callee of this call. */
+    public boolean isCallee(Use use) {
+        context().requireContext(use.context());
+        return CfgNative.isCallee(handle(), use.expectedHandle(), use.getUser().handle(), use.getOperandNo());
+    }
+
     /** Returns the directly called function, or null for an indirect or inline assembly call. */
     public Function getCalledFunction() {
         return (Function) Value.wrap(context(), AbiNative.getCalledFunction(handle()));

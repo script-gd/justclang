@@ -228,6 +228,8 @@ void closeContext(jlong id) {
     auto found = handles.contexts.find(id);
     if (found == handles.contexts.end())
         return;
+    if (passPipelineUses(*found->second))
+        throw std::logic_error("The LLVM context belongs to an active pass pipeline");
     auto belongs = [id](const auto &entry) { return entry.owner == id; };
     for (auto it = handles.builders.begin(); it != handles.builders.end();) {
         if (belongs(it->second))
@@ -1068,6 +1070,8 @@ void eraseModule(jlong id) {
     if (found == handles.modules.end())
         return;
     auto *target = found->second.module.get();
+    if (passPipelineUses(*target))
+        throw std::logic_error("The LLVM module belongs to an active pass pipeline");
     auto &owner = target->getContext();
     eraseDebugBuilder(*target);
     auto belongs = [target](const DetachedEntry &entry) { return entry.originalModule == target; };

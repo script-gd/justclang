@@ -89,6 +89,8 @@ final class IrExtendedSmoke {
             require(call.getCallingConv().equals(CallingConvention.FAST), "call calling convention");
             require(call.getTailCallKind() == TailCallKind.NOTAIL, "tail call kind");
             require(call.getCalledOperand().equals(callee) && call.getArgOperand(0).equals(argument), "call operands");
+            require(callee.uses().stream().anyMatch(call::isCallee)
+                    && argument.uses().stream().noneMatch(call::isCallee), "callee operand edge");
             require(call.getParamAttr(0, "align").toString().equals("align 8"), "call-site alignment");
             require(call.getOperandBundles().equals(List.of(bundle)), "operand bundle identity");
             expect(IllegalArgumentException.class, () -> call.setCallingConv(-1));

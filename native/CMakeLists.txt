@@ -19,7 +19,8 @@ find_package(JNI REQUIRED COMPONENTS JVM)
 find_package(Threads REQUIRED)
 add_library(gdcc_jni_probe SHARED
   bridge.cpp ir_core.cpp ir_constants.cpp ir_metadata.cpp ir_builder.cpp ir_passes.cpp
-  ir_abi.cpp ir_symbols.cpp ir_cfg.cpp ir_intrinsics.cpp ir_debug.cpp)
+  ir_abi.cpp ir_symbols.cpp ir_cfg.cpp ir_intrinsics.cpp ir_debug.cpp
+  ir_analysis.cpp ir_transform.cpp ir_cfg_transform.cpp)
 add_dependencies(gdcc_jni_probe clang-tablegen-targets intrinsics_gen)
 target_include_directories(gdcc_jni_probe SYSTEM PRIVATE
   "${LLVM_MAIN_SRC_DIR}/include"

@@ -57,11 +57,11 @@ public final class LLVMContext implements AutoCloseable {
     }
 
     @Override
-    public synchronized void close() {
-        if (handle != 0) {
-            long owned = handle;
-            handle = 0;
+    public void close() {
+        long owned = handle;
+        if (owned != 0) {
             CoreNative.contextDispose(owned);
+            handle = 0;
         }
     }
 
