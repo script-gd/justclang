@@ -17,7 +17,8 @@ endif()
 
 find_package(JNI REQUIRED COMPONENTS JVM)
 find_package(Threads REQUIRED)
-add_library(gdcc_jni_probe SHARED "${CMAKE_CURRENT_LIST_DIR}/bridge.cpp")
+add_library(gdcc_jni_probe SHARED
+  bridge.cpp ir_core.cpp ir_constants.cpp ir_metadata.cpp ir_builder.cpp ir_passes.cpp)
 add_dependencies(gdcc_jni_probe clang-tablegen-targets intrinsics_gen)
 target_include_directories(gdcc_jni_probe SYSTEM PRIVATE
   "${LLVM_MAIN_SRC_DIR}/include"
@@ -45,7 +46,8 @@ llvm_map_components_to_libnames(GDCC_TARGET_LIBS
   AArch64CodeGen AArch64AsmParser AArch64Desc AArch64Info)
 target_link_libraries(gdcc_jni_probe PRIVATE
   clangDriver clangFrontend clangCodeGen lldELF lldCOFF lldMinGW lldMachO lldCommon
-  LLVMObject ${GDCC_TARGET_LIBS} Threads::Threads)
+  LLVMCore LLVMAnalysis LLVMIRReader LLVMBitWriter LLVMLinker LLVMPasses LLVMObject
+  ${GDCC_TARGET_LIBS} Threads::Threads)
 
 set(GDCC_MAP "${LLVM_BINARY_DIR}/jni-link.map")
 if(WIN32)

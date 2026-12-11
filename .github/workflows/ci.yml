@@ -353,6 +353,30 @@ jobs:
             ./gradlew --no-daemon packageSmoke "-PdistributionJar=$GITHUB_WORKSPACE/$jar"
           done
 
+      - name: Optimize and run a GDCC-generated GDExtension
+        shell: bash
+        timeout-minutes: 12
+        run: |
+          set -euxo pipefail
+          if ! command -v llvm-readobj >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y llvm
+          fi
+          python3 scripts/test_gdcc_llvm.py --jar "$FAT_JAR" --work build/gdcc-llvm \
+            --llvm-readobj "$(command -v llvm-readobj)" 2>&1 | tee gdcc-llvm.log
+
+      - name: Upload GDCC test evidence
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: justclang-gdcc-llvm-evidence
+          path: |
+            gdcc-llvm.log
+            build/gdcc-llvm/run-*/output/*/verification.json
+            build/gdcc-llvm/run-*/godot/result.json
+            build/gdcc-llvm/run-*/godot/godot.log
+          if-no-files-found: ignore
+
       - name: Publish exact distribution sizes and SHA-256
         shell: bash
         run: |

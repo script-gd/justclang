@@ -1,11 +1,6 @@
 package gd.script.justclang;
 
 import java.io.IOException;
-import java.lang.foreign.Arena;
-import java.lang.foreign.FunctionDescriptor;
-import java.lang.foreign.Linker;
-import java.lang.foreign.SymbolLookup;
-import java.lang.foreign.ValueLayout;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
@@ -21,6 +16,14 @@ public final class NativeSmoke {
     private NativeSmoke() {}
 
     public static void main(String[] args) throws Throwable {
+        if (args.length == 3 && args[0].equals("--invoke-shared")) {
+            System.load(Path.of(args[1]).toAbsolutePath().toString());
+            int actual = invokeFixture();
+            if (actual != Integer.parseInt(args[2])) {
+                throw new AssertionError("Unexpected return from " + args[1] + ": " + actual);
+            }
+            return;
+        }
         if (args.length > 1) {
             throw new IllegalArgumentException("Usage: NativeSmoke [native-library]");
         }
@@ -37,6 +40,7 @@ public final class NativeSmoke {
         try {
             String beforeRecovery = signalState();
             testRecovery(tools, host, work);
+            IrNativeSmoke.testCore(tools, work);
             checkSignals(beforeRecovery, "diagnostic recovery");
             for (Target target : Target.values()) {
                 if (!bundled && target != host) {
@@ -100,7 +104,22 @@ public final class NativeSmoke {
             case MACOS -> "libshared.dylib";
             case WINDOWS -> "shared.dll";
         });
-        Files.writeString(source, sharedSource(target, bundled), StandardCharsets.UTF_8);
+        Files.writeString(source, sharedSource(target, bundled) + """
+                extern int justclang_ir(int value);
+
+                /* JNI's two implicit arguments are unused opaque pointers. */
+                #ifdef _WIN32
+                __declspec(dllexport)
+                #endif
+                int Java_gd_script_justclang_NativeSmoke_invokeFixture(void *env, void *type) {
+                    (void) env;
+                    (void) type;
+                    if (justclang_ir(41) != 42 || justclang_ir(-2) != 2) {
+                        return -1;
+                    }
+                    return (int) justclang_smoke();
+                }
+                """, StandardCharsets.UTF_8);
         Path include = Files.createDirectory(work.resolve("custom headers"));
         Path header = include.resolve("helper.h");
         Files.writeString(header, "int justclang_helper(void);\n");
@@ -123,6 +142,7 @@ public final class NativeSmoke {
         }
         check(tools.compileLlvmIr(new CompileRequest(target, ir, object, codeGenArgs)),
                 target + " text IR object compilation");
+        Path javaObject = IrNativeSmoke.compileFixture(tools, target, ir, work, codeGenArgs);
 
         Path helperSource = work.resolve("archive helper.c");
         Path helperObject = work.resolve("archive helper.o");
@@ -136,7 +156,7 @@ public final class NativeSmoke {
         check(tools.createArchive(new ArchiveRequest(target, staticLibrary, List.of(helperObject))),
                 target + " static library creation");
 
-        var sharedInputs = new ArrayList<>(List.of(object, staticLibrary));
+        var sharedInputs = new ArrayList<>(List.of(object, javaObject, staticLibrary));
         List<String> sharedFlags = List.of();
         if (!bundled) {
             sharedFlags = switch (target.family()) {
@@ -197,16 +217,23 @@ public final class NativeSmoke {
         System.out.println("JustClang LLVM IR, object, static and shared library, and executable OK: " + target.id());
     }
 
-    private static void invokeShared(Path library, Target target, boolean bundled) throws Throwable {
-        try (Arena scope = Arena.ofConfined()) {
-            var lookup = SymbolLookup.libraryLookup(library, scope);
-            var entry = lookup.find("justclang_smoke").orElseThrow();
-            var call = Linker.nativeLinker().downcallHandle(entry, FunctionDescriptor.of(ValueLayout.JAVA_INT));
-            int actual = (int) call.invokeExact();
-            int expected = !bundled ? 42 : target.family() == Target.Family.WINDOWS ? 43 : 49;
-            if (actual != expected) {
-                throw new AssertionError("Unexpected return from " + library + ": " + actual);
-            }
+    private static native int invokeFixture();
+
+    private static void invokeShared(Path library, Target target, boolean bundled)
+            throws IOException, InterruptedException {
+        String javaExecutable = target.family() == Target.Family.WINDOWS ? "java.exe" : "java";
+        Path java = Path.of(System.getProperty("java.home"), "bin", javaExecutable);
+        int expected = !bundled ? 42 : target.family() == Target.Family.WINDOWS ? 43 : 49;
+        // A child VM releases its handle before the temporary directory is deleted.
+        Process child = new ProcessBuilder(java.toString(), "--enable-native-access=ALL-UNNAMED",
+                "-cp", System.getProperty("java.class.path"), NativeSmoke.class.getName(),
+                "--invoke-shared", library.toString(), Integer.toString(expected)).inheritIO().start();
+        if (!child.waitFor(30, TimeUnit.SECONDS)) {
+            child.destroyForcibly().waitFor();
+            throw new AssertionError("Timed out invoking linked shared library: " + library);
+        }
+        if (child.exitValue() != 0) {
+            throw new AssertionError("Linked shared library failed with status " + child.exitValue());
         }
     }
 

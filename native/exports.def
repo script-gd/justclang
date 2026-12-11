@@ -1,2 +1,3 @@
 EXPORTS
+  JNI_OnLoad
   Java_gd_script_justclang_NativeBridge_run

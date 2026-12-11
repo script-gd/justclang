@@ -75,4 +75,28 @@ check(clang.link(new LinkRequest(target, OutputKind.SHARED_LIBRARY,
 
 C headers are processed during C compilation. When writing IR directly, declare C functions with the target's ABI and link their implementation objects or libraries.
 
+## Build and optimize LLVM IR
+
+The Java IR API follows LLVM's C++ object model and uses the embedded LLVM through JNI. This example writes bitcode for the same target as the compiler.
+
+```java
+import gd.script.justclang.llvm.*;
+
+var bitcode = Path.of("increment.bc");
+try (var context = clang.llvmContext();
+     var module = context.createModule("demo", target);
+     var ir = context.createBuilder()) {
+    var i32 = Type.getInt32Ty(context);
+    var signature = FunctionType.get(i32, List.of(i32), false);
+    var function = Function.create(signature, Linkage.EXTERNAL, "increment", module);
+    ir.setInsertPoint(BasicBlock.create(context, "entry", function));
+    ir.createRet(ir.createAdd(function.getArg(0), ConstantInt.get(i32, 1)));
+    module.verify();
+    PassBuilder.forModule(module).buildPerModuleDefaultPipeline(OptimizationLevel.O2).run();
+    module.write(bitcode, IrFormat.BITCODE);
+}
+```
+
+Use `context.parseModule` to optimize an existing IR file. Pass the resulting bitcode to `compileLlvmIr` and link the target object as usual. [LLVM binding checklist](LLVM-JNI.md)
+
 [Build from source](BUILD.md)

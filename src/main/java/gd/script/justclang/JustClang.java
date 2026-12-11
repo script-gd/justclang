@@ -11,11 +11,13 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import gd.script.justclang.internal.BundledArchives;
+import gd.script.justclang.llvm.LLVMContext;
 
 /** In-process C and LLVM IR compilation and LLD linking through JustClang JNI. */
 public final class JustClang {
     private static final int LLD = 1;
     private static final int ARCHIVE = 2;
+    private static final int QUERY_CLANG_TARGET = 8;
     private static final Toolchain EMPTY_TOOLCHAIN = new Toolchain(null, null);
     private static final Pattern PROFILE_TOKEN = Pattern.compile("\\{([a-z_]+)\\}");
 
@@ -47,6 +49,34 @@ public final class JustClang {
     }
 
     public Path nativeLibrary() { return nativeLibrary; }
+
+    /** Creates an LLVM context for building, reading and optimizing IR in this process. */
+    public LLVMContext llvmContext() {
+        return new LLVMContext(this);
+    }
+
+    /** Returns the effective LLVM triple used by the bundled or configured target. */
+    public String llvmTargetTriple(Target target) throws IOException {
+        var resolved = resolve(Objects.requireNonNull(target, "target"), null);
+        var profile = resolved.profile();
+        var arguments = new ArrayList<String>();
+        String triple = target.triple();
+        if (profile != null && profile.clangTarget() != null) {
+            triple = profile.clangTarget();
+            for (String argument : profile.compileArguments()) {
+                if (argument.startsWith("-mmacos-version-min=")) {
+                    arguments.add(argument);
+                }
+            }
+        }
+        arguments.addAll(List.of("-target", triple, "-x", "c", "-c", "-o", "-", "-"));
+        var result = invoke(QUERY_CLANG_TARGET, arguments, compilerIdentity);
+        if (!result.succeeded() || result.diagnostics().isBlank()) {
+            throw new IOException("Unable to determine LLVM target for " + target.id()
+                    + System.lineSeparator() + result.diagnostics());
+        }
+        return result.diagnostics();
+    }
 
     /** Resolves any explicitly configured or bundled resources for a target. */
     public Toolchain toolchain(Target target) throws IOException {

@@ -59,3 +59,10 @@ Trim the JAR to one host library while keeping cross-compilation resources for a
 ```sh
 bash scripts/trim.sh "$jar" linux-x64 build/libs/justclang-linux-x64.jar
 ```
+
+On Linux x64, use the fat JAR and LLVM tools to optimize the GDCC fixture for all six targets and run the Linux extension in Godot.
+
+```sh
+python3 scripts/test_gdcc_llvm.py --jar "$jar" --work build/gdcc-llvm \
+  --llvm-readobj /usr/lib/llvm-20/bin/llvm-readobj
+```

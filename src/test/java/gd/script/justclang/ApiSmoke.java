@@ -1,5 +1,16 @@
 package gd.script.justclang;
 
+import gd.script.justclang.llvm.BasicBlock;
+import gd.script.justclang.llvm.Function;
+import gd.script.justclang.llvm.IRBuilder;
+import gd.script.justclang.llvm.Instruction;
+import gd.script.justclang.llvm.LLVMContext;
+import gd.script.justclang.llvm.Module;
+import gd.script.justclang.llvm.Type;
+import gd.script.justclang.llvm.User;
+import gd.script.justclang.llvm.Value;
+
+import java.lang.reflect.Modifier;
 import java.nio.file.Path;
 import java.util.List;
 
@@ -8,8 +19,9 @@ import static gd.script.justclang.JustClang.CompileMode.*;
 public final class ApiSmoke {
     private ApiSmoke() {}
 
-    public static void main(String[] ignored) {
+    public static void main(String[] ignored) throws ReflectiveOperationException {
         checkLibraryEntryPoints();
+        checkLlvmFacade();
         var root = Path.of("test sdk 日本語").toAbsolutePath();
         var source = root.resolve("source.c");
         var object = root.resolve("source.o");
@@ -71,6 +83,26 @@ public final class ApiSmoke {
                 String name = method.getName();
                 check(!List.of("runClang", "runLinker", "clangExecutable", "main").contains(name),
                         "Unexpected CLI entry point: " + method);
+            }
+        }
+    }
+
+    private static void checkLlvmFacade() throws ReflectiveOperationException {
+        check(JustClang.class.getMethod("llvmContext").getReturnType() == LLVMContext.class,
+                "JustClang LLVM context factory");
+        for (var type : List.of(LLVMContext.class, Module.class, IRBuilder.class)) {
+            check(AutoCloseable.class.isAssignableFrom(type), "owner can close " + type.getName());
+        }
+        check(Value.class.isAssignableFrom(BasicBlock.class) && Value.class.isAssignableFrom(Function.class)
+                && User.class.isAssignableFrom(Instruction.class), "LLVM value hierarchy");
+        check(IRBuilder.class.getMethod("createAdd", Value.class, Value.class).getReturnType() == Value.class,
+                "IRBuilder reports the type that can contain a folded constant");
+        for (var type : List.of(LLVMContext.class, Module.class, IRBuilder.class, Function.class,
+                BasicBlock.class, Type.class, Value.class)) {
+            for (var method : type.getDeclaredMethods()) {
+                int modifiers = method.getModifiers();
+                check(!Modifier.isPublic(modifiers) || !Modifier.isNative(modifiers),
+                        "native method leaked into the LLVM facade: " + method);
             }
         }
     }

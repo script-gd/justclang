@@ -37,7 +37,7 @@ from audit_native_size import read_sections
 from setup_matrix_tools import host_check, native_binary
 
 FEATURES = ("bytecode", "targets", "offload", "parallel", "objc", "cxx")
-ENTRYPOINT = "Java_gd_script_justclang_NativeBridge_run"
+JNI_EXPORTS = {"JNI_OnLoad", "Java_gd_script_justclang_NativeBridge_run"}
 HOSTS = tuple(f"{os_name}-{arch}" for os_name in ("linux", "windows", "macos")
               for arch in ("x64", "arm64"))
 NAMES = {"linux": "libjustclang.so", "windows": "justclang.dll",
@@ -229,7 +229,8 @@ def final_link_command(build: Path, name: str, windows: bool, mac: bool) -> str:
     # response file hides their names from the link invocation.
     ninja = (build / "build.ninja").read_text(encoding="utf-8")
     components = ["clangDriver", "clangFrontend", "clangCodeGen", "LLVMSupport",
-                  "lldELF", "lldCOFF", "lldMinGW", "lldMachO"]
+                  "lldELF", "lldCOFF", "lldMinGW", "lldMachO",
+                  "LLVMIRReader", "LLVMBitWriter", "LLVMPasses", "LLVMLinker"]
     for component in components:
         nm = f"{component}.lib" if windows else f"lib{component}.a"
         if nm not in ninja:
@@ -288,7 +289,7 @@ def dependency_audit(library: Path, host: str, toolbin: Path) -> dict:
         raise RuntimeError("Dependency inspection produced no system imports; check parser")
     if bad:
         raise RuntimeError(f"Non-system native dependencies: {bad}")
-    if exports != [ENTRYPOINT]:
+    if set(exports) != JNI_EXPORTS:
         raise RuntimeError(f"Unexpected exported symbols: {exports[:20]}")
     reports["symbol_report"] = symbols
     return {"dependencies": deps, "dynamic_exports": exports, "reports": reports,

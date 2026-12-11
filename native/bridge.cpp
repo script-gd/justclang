@@ -37,6 +37,7 @@
 #include <atomic>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -57,6 +58,15 @@ LLD_HAS_DRIVER(elf)
 LLD_HAS_DRIVER(coff)
 LLD_HAS_DRIVER(mingw)
 LLD_HAS_DRIVER(macho)
+
+namespace justclang::ir {
+void initializeTargetsOnce();
+bool registerCore(JNIEnv *);
+bool registerBuilder(JNIEnv *);
+bool registerPasses(JNIEnv *);
+bool registerMetadata(JNIEnv *);
+bool registerConstants(JNIEnv *);
+}
 
 namespace {
 struct Result { int code = 1; bool canRunAgain = true; std::string diagnostics; };
@@ -83,6 +93,22 @@ void fatalHandler(void *opaque, const char *reason, bool) {
     // Returning deliberately leaves LLVM's normal abort/exit behavior intact.
 }
 
+// Calls using LLVM's global error handler share gate. The Support patches
+// limit recovery to explicit exits and leave JVM signal handlers installed.
+class RecoveryScope {
+public:
+    explicit RecoveryScope(FatalState &fatal) {
+        llvm::CrashRecoveryContext::Enable();
+        llvm::install_fatal_error_handler(fatalHandler, &fatal);
+    }
+    ~RecoveryScope() {
+        llvm::remove_fatal_error_handler();
+        llvm::CrashRecoveryContext::Disable();
+    }
+    RecoveryScope(const RecoveryScope &) = delete;
+    RecoveryScope &operator=(const RecoveryScope &) = delete;
+};
+
 std::vector<const char *> ptrs(const std::vector<std::string> &args) {
     std::vector<const char *> out;
     out.reserve(args.size());
@@ -95,11 +121,13 @@ enum : int {
     EmitLlvmText = 5,
     EmitLlvmBitcode = 6,
     CompileIrObject = 7,
+    QueryClangTarget = 8,
 };
 
 bool isClangOperation(int operation) {
     return operation == CompileCObject || operation == EmitLlvmText ||
-           operation == EmitLlvmBitcode || operation == CompileIrObject;
+           operation == EmitLlvmBitcode || operation == CompileIrObject ||
+           operation == QueryClangTarget;
 }
 
 #ifdef GDCC_CLANG_C_ONLY
@@ -225,6 +253,10 @@ int clangCompile(int operation, llvm::ArrayRef<const char *> argv, llvm::raw_ost
         log << "Clang frontend action does not match the requested output\n";
         return 2;
     }
+    if (operation == QueryClangTarget) {
+        log << invocation->getTargetOpts().Triple;
+        return 0;
+    }
     // The CLI defaults to intentionally leaking compiler state at process exit.
     invocation->getFrontendOpts().DisableFree = false;
     invocation->getCodeGenOpts().DisableFree = false;
@@ -348,29 +380,15 @@ Result runNative(int op, const std::vector<std::string> &args) {
     std::thread worker([&] {
         FatalState fatal;
         llvm::raw_string_ostream diagnostics(result.diagnostics);
-        // The LLVM_GDCC_EMBEDDED Support patches restrict CRC to explicit
-        // exits and leave JVM process signal handlers installed.
-        llvm::CrashRecoveryContext::Enable();
-        llvm::install_fatal_error_handler(fatalHandler, &fatal);
         {
+            RecoveryScope recovery(fatal);
             llvm::CrashRecoveryContext crc;
             crc.DumpStackAndCleanupOnFailure = false;
             bool returned = true;
             try {
                 returned = crc.RunSafely([&] {
                     if (isClangOperation(op)) {
-                        std::call_once(initTargets, [] {
-                            LLVMInitializeX86TargetInfo();
-                            LLVMInitializeX86Target();
-                            LLVMInitializeX86TargetMC();
-                            LLVMInitializeX86AsmPrinter();
-                            LLVMInitializeX86AsmParser();
-                            LLVMInitializeAArch64TargetInfo();
-                            LLVMInitializeAArch64Target();
-                            LLVMInitializeAArch64TargetMC();
-                            LLVMInitializeAArch64AsmPrinter();
-                            LLVMInitializeAArch64AsmParser();
-                        });
+                        justclang::ir::initializeTargetsOnce();
                         result.code = clangCompile(op, argv, diagnostics);
                         return;
                     }
@@ -401,8 +419,6 @@ Result runNative(int op, const std::vector<std::string> &args) {
                 diagnostics << "CRC stopped native operation; code=" << crc.RetCode << '\n';
             }
         }
-        llvm::remove_fatal_error_handler();
-        llvm::CrashRecoveryContext::Disable();
         if (fatal.message[0]) diagnostics << "LLVM fatal: " << fatal.message << '\n';
         if (!result.canRunAgain) diagnostics << "Native engine marked poisoned\n";
     });
@@ -511,6 +527,59 @@ Result runSerialized(jint operation, const std::vector<std::string> &args) {
     return runNative(operation, args);
 }
 } // namespace
+
+namespace justclang::ir {
+void initializeTargetsOnce() {
+    std::call_once(initTargets, [] {
+        LLVMInitializeX86TargetInfo();
+        LLVMInitializeX86Target();
+        LLVMInitializeX86TargetMC();
+        LLVMInitializeX86AsmPrinter();
+        LLVMInitializeX86AsmParser();
+        LLVMInitializeAArch64TargetInfo();
+        LLVMInitializeAArch64Target();
+        LLVMInitializeAArch64TargetMC();
+        LLVMInitializeAArch64AsmPrinter();
+        LLVMInitializeAArch64AsmParser();
+    });
+}
+
+void runIrGuarded(const std::function<void()> &operation) {
+    std::lock_guard<std::mutex> lock(gate);
+    if (poisoned) throw std::logic_error("JustClang native compiler must be restarted");
+
+    // The recovery target is inside this native call. Functions in this scope
+    // must neither invoke user Java code nor transfer control to another thread.
+    FatalState fatal;
+    RecoveryScope recovery(fatal);
+    llvm::CrashRecoveryContext crc;
+    crc.DumpStackAndCleanupOnFailure = false;
+    if (!crc.RunSafely(operation)) {
+        poisoned = true;
+        if (fatal.message[0]) throw std::logic_error(std::string("LLVM fatal: ") + fatal.message);
+        throw std::logic_error("LLVM stopped the IR operation with code " + std::to_string(crc.RetCode));
+    }
+}
+
+bool readJavaUtf8(JNIEnv *env, jstring input, std::string &result) {
+    return input && readUtf8(env, input, result);
+}
+
+jstring newJavaUtf8(JNIEnv *env, const std::string &message) {
+    jclass string = env->FindClass("java/lang/String");
+    return string ? javaDiagnostics(env, string, message) : nullptr;
+}
+} // namespace justclang::ir
+
+extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *) {
+    void *raw = nullptr;
+    if (vm->GetEnv(&raw, JNI_VERSION_1_8) != JNI_OK) return JNI_ERR;
+    auto *env = static_cast<JNIEnv *>(raw);
+    using namespace justclang::ir;
+    return registerCore(env) && registerBuilder(env) && registerPasses(env) &&
+           registerMetadata(env) && registerConstants(env)
+        ? JNI_VERSION_1_8 : JNI_ERR;
+}
 
 extern "C" JNIEXPORT jobjectArray JNICALL
 Java_gd_script_justclang_NativeBridge_run(JNIEnv *env, jclass, jint operation,
