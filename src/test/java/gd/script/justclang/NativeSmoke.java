@@ -56,6 +56,22 @@ public final class NativeSmoke {
                 new Toolchain(null, null), List.of("-ffreestanding")));
         checkRecoverableFailure(result, "Clang syntax error");
 
+        Path invalidIr = work.resolve("syntax-error.ll");
+        Files.writeString(invalidIr, "define i32 @broken( {\n");
+        var irResult = tools.compileLlvmIr(new CompileRequest(host, invalidIr, work.resolve("broken-ir.o"),
+                new Toolchain(null, null), List.of()));
+        checkRecoverableFailure(irResult, "LLVM IR syntax error");
+
+        Path otherTarget = work.resolve("different-target.ll");
+        Target differentArchitecture = host.isArm64() ? Target.LINUX_X64 : Target.LINUX_ARM64;
+        Files.writeString(otherTarget, """
+                target triple = "%s"
+                define i32 @fixture() { ret i32 0 }
+                """.formatted(differentArchitecture.triple()));
+        var wrongTargetResult = tools.compileLlvmIr(new CompileRequest(host, otherTarget,
+                work.resolve("different-target.o"), new Toolchain(null, null), List.of()));
+        checkRecoverableFailure(wrongTargetResult, "LLVM IR target mismatch");
+
         var linkResult = tools.link(new LinkRequest(host, OutputKind.SHARED_LIBRARY,
                 work.resolve("broken-library"), List.of(work.resolve("missing-object.o")),
                 new Toolchain(null, null), List.of()));
@@ -77,6 +93,7 @@ public final class NativeSmoke {
         }
 
         Path source = work.resolve("shared fixture.c");
+        Path ir = work.resolve("shared fixture.ll");
         Path object = work.resolve("shared fixture.o");
         Path shared = work.resolve(switch (target.family()) {
             case LINUX -> "libshared.so";
@@ -84,17 +101,36 @@ public final class NativeSmoke {
             case WINDOWS -> "shared.dll";
         });
         Files.writeString(source, sharedSource(target, bundled), StandardCharsets.UTF_8);
-        var compileArgs = new ArrayList<>(List.of("-ffreestanding", "-O1"));
+        Path include = Files.createDirectory(work.resolve("custom headers"));
+        Path header = include.resolve("helper.h");
+        Files.writeString(header, "int justclang_helper(void);\n");
+        var codeGenArgs = new ArrayList<>(List.of("-O1"));
         if (target.family() != Target.Family.WINDOWS) {
-            compileArgs.add("-fPIC");
+            codeGenArgs.add("-fPIC");
         }
-        check(tools.compile(new CompileRequest(target, source, object, compileArgs)),
-                target + " shared object compilation");
+        var compileArgs = new ArrayList<>(codeGenArgs);
+        compileArgs.addAll(List.of("-ffreestanding", "-I", include.toString()));
+        Path headerIr = work.resolve("helper header.ll");
+        check(tools.emitLlvmIr(new CompileRequest(target, header, headerIr, compileArgs)),
+                target + " standalone header IR generation");
+        if (!Files.readString(headerIr).contains("target triple =")) {
+            throw new AssertionError("Expected textual LLVM IR for " + header);
+        }
+        check(tools.emitLlvmIr(new CompileRequest(target, source, ir, compileArgs)),
+                target + " shared-library text IR generation");
+        if (!Files.readString(ir).contains("@justclang_helper(")) {
+            throw new AssertionError("Missing header declaration in shared-library IR: " + ir);
+        }
+        check(tools.compileLlvmIr(new CompileRequest(target, ir, object, codeGenArgs)),
+                target + " text IR object compilation");
 
         Path helperSource = work.resolve("archive helper.c");
         Path helperObject = work.resolve("archive helper.o");
         Path staticLibrary = work.resolve(target.family() == Target.Family.WINDOWS ? "helper.lib" : "libhelper.a");
-        Files.writeString(helperSource, "int justclang_helper(void) { return 42; }\n", StandardCharsets.UTF_8);
+        Files.writeString(helperSource, """
+                #include "helper.h"
+                int justclang_helper(void) { return 42; }
+                """);
         check(tools.compile(new CompileRequest(target, helperSource, helperObject, compileArgs)),
                 target + " static library object compilation");
         check(tools.createArchive(new ArchiveRequest(target, staticLibrary, List.of(helperObject))),
@@ -117,12 +153,16 @@ public final class NativeSmoke {
         checkMachine(shared, target);
 
         Path program = work.resolve("program.c");
+        Path programBitcode = work.resolve("program.bc");
         Path programObject = work.resolve("program.o");
         Path executable = work.resolve(target.family() == Target.Family.WINDOWS ? "program.exe" : "program");
         Files.writeString(program, executableSource(target, bundled), StandardCharsets.UTF_8);
         var executableCompileFlags = bundled ? List.of("-O1", "-fno-builtin") : List.of("-ffreestanding", "-O1");
-        check(tools.compile(new CompileRequest(target, program, programObject, executableCompileFlags)),
-                target + " executable object compilation");
+        check(tools.emitLlvmIr(new CompileRequest(target, program, programBitcode, executableCompileFlags),
+                IrFormat.BITCODE), target + " executable bitcode generation");
+        checkBitcode(programBitcode);
+        check(tools.compileLlvmIr(new CompileRequest(target, programBitcode, programObject, List.of("-O1"))),
+                target + " bitcode object compilation");
 
         var executableInputs = new ArrayList<>(List.of(programObject));
         List<String> executableFlags = List.of();
@@ -154,7 +194,7 @@ public final class NativeSmoke {
                 }
             }
         }
-        System.out.println("JustClang object, static and shared library, and executable OK: " + target.id());
+        System.out.println("JustClang LLVM IR, object, static and shared library, and executable OK: " + target.id());
     }
 
     private static void invokeShared(Path library, Target target, boolean bundled) throws Throwable {
@@ -173,7 +213,7 @@ public final class NativeSmoke {
     private static String sharedSource(Target target, boolean bundled) {
         if (!bundled) {
             return """
-                    int justclang_helper(void);
+                    #include "helper.h"
                     #ifdef _WIN32
                     __declspec(dllexport)
                     #endif
@@ -184,7 +224,7 @@ public final class NativeSmoke {
             return """
                     #include <stdint.h>
                     __declspec(dllimport) unsigned long __stdcall GetCurrentProcessId(void);
-                    int justclang_helper(void);
+                    #include "helper.h"
                     __declspec(dllexport) uint32_t justclang_smoke(void) {
                         return (GetCurrentProcessId() != 0) + (uint32_t) justclang_helper();
                     }
@@ -193,7 +233,7 @@ public final class NativeSmoke {
         return """
                 #include <stdint.h>
                 #include <string.h>
-                int justclang_helper(void);
+                #include "helper.h"
                 uint32_t justclang_smoke(void) {
                     return (uint32_t) strlen("fixture") + (uint32_t) justclang_helper();
                 }
@@ -235,6 +275,17 @@ public final class NativeSmoke {
                 ...
                 """, StandardCharsets.UTF_8);
         return stub;
+    }
+
+    private static void checkBitcode(Path path) throws IOException {
+        var bytes = ByteBuffer.wrap(Files.readAllBytes(path)).order(ByteOrder.LITTLE_ENDIAN);
+        if (bytes.remaining() < Integer.BYTES) {
+            throw new AssertionError("Truncated LLVM bitcode: " + path);
+        }
+        int magic = bytes.getInt();
+        if (magic != 0xdec04342 && magic != 0x0b17c0de) {
+            throw new AssertionError("Unexpected LLVM bitcode magic: " + path);
+        }
     }
 
     private static void checkMachine(Path path, Target target) throws IOException {

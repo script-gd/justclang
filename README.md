@@ -48,4 +48,31 @@ if (!link.succeeded()) {
 
 Use `createArchive` for static libraries and `OutputKind.EXECUTABLE` for executables. Requests accept compiler and linker options. `Configuration` selects the JNI library and extraction cache, and `Toolchain` sets target headers, sysroots, and library paths.
 
+## Compile through LLVM IR
+
+`emitLlvmIr` compiles a C source or header as a translation unit to textual LLVM IR. Pass `IrFormat.BITCODE` for binary bitcode. `compileLlvmIr` accepts either format and emits a native object. Use the same target and ABI options for both stages.
+
+For example, if `client.c` includes `api.h` and `api.c` defines the functions it declares, compile the client through IR and link both objects.
+
+```java
+void check(ToolResult result) {
+    if (!result.succeeded()) {
+        throw new IllegalStateException(result.diagnostics());
+    }
+}
+
+var ir = Path.of("client.ll");
+var clientObject = Path.of("client.o");
+var apiObject = Path.of("api.o");
+var cFlags = List.of("-I", "include", "-O2", "-fPIC");
+
+check(clang.emitLlvmIr(new CompileRequest(target, Path.of("client.c"), ir, cFlags)));
+check(clang.compileLlvmIr(new CompileRequest(target, ir, clientObject, List.of("-O2", "-fPIC"))));
+check(clang.compile(new CompileRequest(target, Path.of("api.c"), apiObject, cFlags)));
+check(clang.link(new LinkRequest(target, OutputKind.SHARED_LIBRARY,
+        Path.of("libclient.so"), List.of(clientObject, apiObject))));
+```
+
+C headers are processed during C compilation. When writing IR directly, declare C functions with the target's ABI and link their implementation objects or libraries.
+
 [Build from source](BUILD.md)

@@ -5,7 +5,8 @@ import java.util.List;
 import java.util.Objects;
 
 /**
- * Compiles one C translation unit to a target object file. The optional
+ * The target, input, output and arguments for one compiler invocation.
+ * The JustClang method selects the input and output formats. The optional
  * toolchain overrides discovery for this invocation.
  */
 public record CompileRequest(

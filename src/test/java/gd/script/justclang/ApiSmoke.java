@@ -3,6 +3,8 @@ package gd.script.justclang;
 import java.nio.file.Path;
 import java.util.List;
 
+import static gd.script.justclang.JustClang.CompileMode.*;
+
 public final class ApiSmoke {
     private ApiSmoke() {}
 
@@ -20,12 +22,28 @@ public final class ApiSmoke {
                 "macOS x64 on an Intel JVM");
         for (Target target : Target.values()) {
             check(Target.fromId(target.id()) == target, target.id());
-            var compile = JustClang.compileArguments(new CompileRequest(target, source, object,
-                    paths, List.of("-std=c23", "-O2")), paths);
+            var cRequest = new CompileRequest(target, source, object, paths, List.of("-std=c23", "-O2"));
+            var compile = JustClang.compileArguments(cRequest, paths, null, C_OBJECT);
             check(compile.containsAll(List.of(target.triple(), "-std=c23", "-O2", "-nostdinc",
                     paths.resourceDirectory().resolve("include").toString(),
                     paths.includeDirectories().getFirst().toString(),
                     source.toString(), object.toString())), "compile arguments for " + target);
+            var ir = root.resolve("source.ll");
+            var emitText = JustClang.compileArguments(new CompileRequest(target, source, ir, paths,
+                    List.of("-std=c23")), paths, null, C_IR);
+            var bitcode = root.resolve("source.bc");
+            var emitBitcode = JustClang.compileArguments(new CompileRequest(target, source, bitcode, paths,
+                    List.of("-std=c23")), paths, null, C_BITCODE);
+            check(emitText.containsAll(List.of("-x", "c", "-S", "-emit-llvm", ir.toString()))
+                    && !emitText.contains("-c"), "textual IR arguments for " + target);
+            check(emitBitcode.containsAll(List.of("-x", "c", "-c", "-emit-llvm", bitcode.toString()))
+                    && !emitBitcode.contains("-S"), "bitcode arguments for " + target);
+            var lower = JustClang.compileArguments(new CompileRequest(target, ir, object, paths,
+                    List.of("-O2")), paths, null, IR_OBJECT);
+            check(lower.containsAll(List.of(target.triple(), "-x", "ir", "-c", "-O2",
+                    "-Werror=override-module", ir.toString(), object.toString()))
+                    && !lower.contains("-emit-llvm") && !lower.contains("-isystem"),
+                    "IR object arguments for " + target);
             var output = root.resolve("out.shared");
             var link = JustClang.linkArguments(new LinkRequest(target, OutputKind.SHARED_LIBRARY,
                     output, List.of(object), paths, List.of()), paths);

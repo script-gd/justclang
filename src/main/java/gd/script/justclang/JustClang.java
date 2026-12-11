@@ -12,9 +12,8 @@ import java.util.regex.Pattern;
 
 import gd.script.justclang.internal.BundledArchives;
 
-/** In-process C compilation and LLD linking through the JustClang JNI library. */
+/** In-process C and LLVM IR compilation and LLD linking through JustClang JNI. */
 public final class JustClang {
-    private static final int CLANG = 0;
     private static final int LLD = 1;
     private static final int ARCHIVE = 2;
     private static final Toolchain EMPTY_TOOLCHAIN = new Toolchain(null, null);
@@ -93,18 +92,38 @@ public final class JustClang {
 
     /** Compiles one C source file to an object file for the requested target. */
     public ToolResult compile(CompileRequest request) throws IOException {
+        return runCompile(request, CompileMode.C_OBJECT);
+    }
+
+    /** Compiles one C source or header as a translation unit and writes textual LLVM IR. */
+    public ToolResult emitLlvmIr(CompileRequest request) throws IOException {
+        return emitLlvmIr(request, IrFormat.TEXT);
+    }
+
+    /** Compiles one C source or header as a translation unit and writes LLVM IR in the selected format. */
+    public ToolResult emitLlvmIr(CompileRequest request, IrFormat format) throws IOException {
+        var mode = switch (Objects.requireNonNull(format, "format")) {
+            case TEXT -> CompileMode.C_IR;
+            case BITCODE -> CompileMode.C_BITCODE;
+        };
+        return runCompile(request, mode);
+    }
+
+    /**
+     * Compiles textual LLVM IR or bitcode to an object file for the requested target.
+     * Clang diagnoses a module triple that differs from the effective target as an error by default.
+     * For targetless IR, pass {@code -Wno-error=override-module} to use the requested target.
+     * Resolve C symbols referenced by the IR at link time with their defining objects or libraries.
+     */
+    public ToolResult compileLlvmIr(CompileRequest request) throws IOException {
+        return runCompile(request, CompileMode.IR_OBJECT);
+    }
+
+    private ToolResult runCompile(CompileRequest request, CompileMode mode) throws IOException {
         Objects.requireNonNull(request, "request");
         var resolved = resolve(request.target(), request.toolchain());
-        var profile = resolved.profile();
-        if (profile == null || profile.compileArguments().isEmpty()) {
-            return invoke(CLANG, compileArguments(request, resolved.paths()), compilerIdentity);
-        }
-        var arguments = expandProfile(profile.compileArguments(),
-                Map.of("resource_dir", profilePath(profile.resourceDir()),
-                       "target_root", profilePath(profile.sysroot())), List.of());
-        arguments.addAll(request.arguments());
-        addCompileOperation(arguments, request, profile.clangTarget());
-        return invoke(CLANG, arguments, compilerIdentity);
+        return invoke(mode.operation, compileArguments(request, resolved.paths(), resolved.profile(), mode),
+                compilerIdentity);
     }
 
     /**
@@ -224,8 +243,53 @@ public final class JustClang {
         }
     }
 
-    static List<String> compileArguments(CompileRequest request, Toolchain paths) {
+    enum CompileMode {
+        C_OBJECT(0, "c", List.of("-c")),
+        C_IR(5, "c", List.of("-S", "-emit-llvm")),
+        C_BITCODE(6, "c", List.of("-c", "-emit-llvm")),
+        IR_OBJECT(7, "ir", List.of("-c"));
+
+        private final int operation;
+        private final String language;
+        private final List<String> flags;
+
+        CompileMode(int operation, String language, List<String> flags) {
+            this.operation = operation;
+            this.language = language;
+            this.flags = flags;
+        }
+    }
+
+    static List<String> compileArguments(CompileRequest request, Toolchain paths,
+                                         BundledArchives.Paths profile, CompileMode mode) {
+        boolean bundled = profile != null && !profile.compileArguments().isEmpty();
         var args = new ArrayList<String>();
+        if (mode == CompileMode.IR_OBJECT) {
+            args.addAll(List.of("--no-default-config", "-Werror=override-module"));
+            if (bundled) {
+                // The deployment version affects the effective LLVM target triple.
+                for (String argument : profile.compileArguments()) {
+                    if (argument.startsWith("-mmacos-version-min=")) {
+                        args.add(argument);
+                    }
+                }
+            }
+        } else if (bundled) {
+            args.addAll(expandProfile(profile.compileArguments(),
+                    Map.of("resource_dir", profilePath(profile.resourceDir()),
+                           "target_root", profilePath(profile.sysroot())), List.of()));
+        } else {
+            addCResourceArguments(args, paths);
+        }
+        args.addAll(request.arguments());
+        String triple = bundled ? profile.clangTarget() : request.target().triple();
+        args.addAll(List.of("-target", triple, "-x", mode.language));
+        args.addAll(mode.flags);
+        args.addAll(List.of("-o", request.output().toString(), request.source().toString()));
+        return args;
+    }
+
+    private static void addCResourceArguments(List<String> args, Toolchain paths) {
         if (paths.hermeticIncludes()) {
             args.add("-nostdinc");
         }
@@ -241,14 +305,6 @@ public final class JustClang {
         for (Path include : paths.includeDirectories()) {
             args.addAll(List.of("-isystem", include.toString()));
         }
-        args.addAll(request.arguments());
-        addCompileOperation(args, request, request.target().triple());
-        return args;
-    }
-
-    private static void addCompileOperation(List<String> arguments, CompileRequest request, String triple) {
-        arguments.addAll(List.of("-target", triple, "-x", "c", "-c",
-                "-o", request.output().toString(), request.source().toString()));
     }
 
     static List<String> linkArguments(LinkRequest request, Toolchain paths) {

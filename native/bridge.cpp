@@ -90,6 +90,18 @@ std::vector<const char *> ptrs(const std::vector<std::string> &args) {
     return out;
 }
 
+enum : int {
+    CompileCObject = 0,
+    EmitLlvmText = 5,
+    EmitLlvmBitcode = 6,
+    CompileIrObject = 7,
+};
+
+bool isClangOperation(int operation) {
+    return operation == CompileCObject || operation == EmitLlvmText ||
+           operation == EmitLlvmBitcode || operation == CompileIrObject;
+}
+
 #ifdef GDCC_CLANG_C_ONLY
 // The C-only ablation changes compiler implementation assumptions. Fail
 // explicitly before entering the reduced frontend; these are contract checks,
@@ -101,7 +113,7 @@ bool cOnlyTriple(llvm::StringRef text) {
            (triple.isOSLinux() || triple.isOSWindows() || triple.isMacOSX());
 }
 
-bool cOnlyArgs(llvm::ArrayRef<const char *> args, llvm::raw_ostream &log) {
+bool cOnlyArgs(llvm::ArrayRef<const char *> args, bool irInput, llvm::raw_ostream &log) {
     auto reject = [&](llvm::StringRef arg) {
         log << "GDCC C-only: unsupported compiler argument: " << arg << '\n';
         return false;
@@ -111,7 +123,8 @@ bool cOnlyArgs(llvm::ArrayRef<const char *> args, llvm::raw_ostream &log) {
         if (s == "-x") {
             if (++i >= args.size()) return reject(s);
             llvm::StringRef lang(args[i]);
-            if (lang != "c" && lang != "cpp-output") return reject(lang);
+            if (lang != "c" && lang != "cpp-output" && !(irInput && lang == "ir"))
+                return reject(lang);
         } else if (s == "-xc++" || s == "-xobjective-c" || s == "-xobjective-c++" ||
                    s == "-xcuda" || s == "-xhip" || s == "-xhlsl" || s == "-xassembler") {
             return reject(s);
@@ -143,12 +156,12 @@ bool cOnlyArgs(llvm::ArrayRef<const char *> args, llvm::raw_ostream &log) {
 }
 #endif
 
-int clangCompile(llvm::ArrayRef<const char *> argv, llvm::raw_ostream &log) {
+int clangCompile(int operation, llvm::ArrayRef<const char *> argv, llvm::raw_ostream &log) {
     if (argv.size() < 2) { log << "Missing Clang driver argv\n"; return 2; }
 #ifdef GDCC_CLANG_C_ONLY
-    if (!cOnlyArgs(argv.drop_front(), log)) return 2;
+    const bool irInput = operation == CompileIrObject;
+    if (!cOnlyArgs(argv.drop_front(), irInput, log)) return 2;
 #endif
-    // The only supported operation is a trusted one-TU C object compilation.
     // Do not call Driver::ExecuteCompilation(), driver main, or cc1_main.
     llvm::IntrusiveRefCntPtr<clang::DiagnosticOptions> driverOptions(new clang::DiagnosticOptions());
     llvm::IntrusiveRefCntPtr<clang::DiagnosticIDs> ids(new clang::DiagnosticIDs());
@@ -180,7 +193,7 @@ int clangCompile(llvm::ArrayRef<const char *> argv, llvm::raw_ostream &log) {
         }
     }
 #ifdef GDCC_CLANG_C_ONLY
-    if (!cOnlyArgs(cc1.drop_front(), log)) return 2;
+    if (!cOnlyArgs(cc1.drop_front(), irInput, log)) return 2;
 #endif
     auto invocation = std::make_shared<clang::CompilerInvocation>();
     if (!clang::CompilerInvocation::CreateFromArgs(*invocation, cc1.drop_front(), driverDiags, argv[0]))
@@ -188,8 +201,9 @@ int clangCompile(llvm::ArrayRef<const char *> argv, llvm::raw_ostream &log) {
 #ifdef GDCC_CLANG_C_ONLY
     const auto &lang = invocation->getLangOpts();
     const auto &inputs = invocation->getFrontendOpts().Inputs;
+    const auto expectedLanguage = irInput ? clang::Language::LLVM_IR : clang::Language::C;
     if (inputs.size() != 1 ||
-        inputs.front().getKind().getLanguage() != clang::Language::C ||
+        inputs.front().getKind().getLanguage() != expectedLanguage ||
         inputs.front().getKind().getFormat() != clang::InputKind::Source ||
         lang.Modules || !invocation->getPreprocessorOpts().ImplicitPCHInclude.empty() ||
         !invocation->getFrontendOpts().ModuleFiles.empty() ||
@@ -197,12 +211,19 @@ int clangCompile(llvm::ArrayRef<const char *> argv, llvm::raw_ostream &log) {
         lang.CPlusPlus || lang.ObjC || lang.OpenMP || lang.OpenACC ||
         lang.CUDA || lang.HIP || lang.SYCLIsDevice || lang.SYCLIsHost ||
         lang.HLSL || !cOnlyTriple(invocation->getTargetOpts().Triple)) {
-        log << "GDCC C-only: compiler invocation must be one C input for the six supported targets\n";
+        log << "Expected one " << (irInput ? "LLVM IR" : "C source")
+            << " input for a supported target\n";
         return 2;
     }
 #endif
-    if (invocation->getFrontendOpts().ProgramAction != clang::frontend::EmitObj) {
-        log << "Only EmitObj is supported\n"; return 2;
+    auto expectedAction = clang::frontend::EmitObj;
+    if (operation == EmitLlvmText)
+        expectedAction = clang::frontend::EmitLLVM;
+    else if (operation == EmitLlvmBitcode)
+        expectedAction = clang::frontend::EmitBC;
+    if (invocation->getFrontendOpts().ProgramAction != expectedAction) {
+        log << "Clang frontend action does not match the requested output\n";
+        return 2;
     }
     // The CLI defaults to intentionally leaking compiler state at process exit.
     invocation->getFrontendOpts().DisableFree = false;
@@ -216,8 +237,14 @@ int clangCompile(llvm::ArrayRef<const char *> argv, llvm::raw_ostream &log) {
     auto frontendVfs = clang::createVFSFromCompilerInvocation(
         *invocation, compiler.getDiagnostics(), fs);
     compiler.createFileManager(std::move(frontendVfs));
-    clang::EmitObjAction action;
-    const bool ok = compiler.ExecuteAction(action);
+    std::unique_ptr<clang::CodeGenAction> action;
+    if (expectedAction == clang::frontend::EmitLLVM)
+        action = std::make_unique<clang::EmitLLVMAction>();
+    else if (expectedAction == clang::frontend::EmitBC)
+        action = std::make_unique<clang::EmitBCAction>();
+    else
+        action = std::make_unique<clang::EmitObjAction>();
+    const bool ok = compiler.ExecuteAction(*action);
     return ok && !compiler.getDiagnostics().hasErrorOccurred() ? 0 : 1;
 }
 
@@ -312,7 +339,8 @@ Result runNative(int op, const std::vector<std::string> &args) {
     // Allow a read-only platform snapshot after an explicit LLVM exit so CI
     // can compare process state before and after the engine becomes poisoned.
     if (op == 4) return {0, true, signalSnapshot()};
-    if (op < 0 || op > 2) return {2, true, "Unknown JustClang operation"};
+    if (!isClangOperation(op) && op != 1 && op != 2)
+        return {2, true, "Unknown JustClang operation"};
     Result result;
     auto argv = ptrs(args);
     // All native library calls are on a native thread (no JNIEnv on it). This
@@ -330,7 +358,7 @@ Result runNative(int op, const std::vector<std::string> &args) {
             bool returned = true;
             try {
                 returned = crc.RunSafely([&] {
-                    if (op == 0) {
+                    if (isClangOperation(op)) {
                         std::call_once(initTargets, [] {
                             LLVMInitializeX86TargetInfo();
                             LLVMInitializeX86Target();
@@ -343,7 +371,7 @@ Result runNative(int op, const std::vector<std::string> &args) {
                             LLVMInitializeAArch64AsmPrinter();
                             LLVMInitializeAArch64AsmParser();
                         });
-                        result.code = clangCompile(argv, diagnostics);
+                        result.code = clangCompile(op, argv, diagnostics);
                         return;
                     }
                     if (op == 2) {
@@ -492,7 +520,7 @@ Java_gd_script_justclang_NativeBridge_run(JNIEnv *env, jclass, jint operation,
         std::vector<std::string> args;
         const jsize count = env->GetArrayLength(inputs);
         args.reserve(static_cast<size_t>(count) + 2);
-        if (operation == 0) {
+        if (isClangOperation(operation)) {
             std::string identity = "clang";
             if (executable) {
                 identity.clear();
