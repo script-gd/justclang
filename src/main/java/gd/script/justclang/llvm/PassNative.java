@@ -8,6 +8,7 @@ final class PassNative {
 
     static native long parseModule(long context, String path) throws IOException;
     static native void writeModule(long module, String path, boolean bitcode) throws IOException;
+    static native byte[] serializeModule(long module, boolean bitcode);
     static native String verifyModule(long module);
     static native String printModule(long module);
     static native void configureModule(long module, String triple);

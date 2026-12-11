@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 #include "ir_internal.h"
 
+#include <llvm/ADT/SmallVector.h>
 #include <llvm/Analysis/LoopInfo.h>
 #include <llvm/Bitcode/BitcodeWriter.h>
 #include <llvm/IR/DiagnosticInfo.h>
@@ -22,6 +23,7 @@
 #include <llvm/Transforms/Utils/Cloning.h>
 #include <ios>
 #include <iterator>
+#include <limits>
 #include <optional>
 
 namespace justclang::ir {
@@ -177,17 +179,21 @@ jlong JNICALL parseModule(JNIEnv *env, jclass, jlong ctx, jstring fileName) {
     });
 }
 
+void writeIr(const llvm::Module &m, llvm::raw_ostream &out, bool bitcode) {
+    if (bitcode) {
+        llvm::WriteBitcodeToFile(m, out);
+    } else {
+        m.print(out, nullptr);
+    }
+}
+
 void JNICALL writeModule(JNIEnv *env, jclass, jlong id, jstring fileName, jboolean bitcode) {
     guarded(env, [&] {
         auto &m = module(id);
         if (bitcode) requireValidModule(m);
         const auto path = utf8(env, fileName);
         if (auto error = llvm::writeToOutput(path, [&](llvm::raw_ostream &out) -> llvm::Error {
-                if (bitcode) {
-                    llvm::WriteBitcodeToFile(m, out);
-                } else {
-                    m.print(out, nullptr);
-                }
+                writeIr(m, out, bitcode);
                 if (path == "-" || path == "/dev/null") return llvm::Error::success();
                 // LLVM's file sink uses a raw_fd_ostream on a sibling temporary file.
                 auto &file = static_cast<llvm::raw_fd_ostream &>(out);
@@ -201,6 +207,27 @@ void JNICALL writeModule(JNIEnv *env, jclass, jlong id, jstring fileName, jboole
     });
 }
 
+jbyteArray JNICALL serializeModule(JNIEnv *env, jclass, jlong id, jboolean bitcode) {
+    llvm::SmallVector<char, 0> bytes;
+    guarded(env, [&] {
+        auto &m = module(id);
+        if (bitcode) requireValidModule(m);
+        llvm::raw_svector_ostream out(bytes);
+        writeIr(m, out, bitcode);
+        if (bytes.size() > static_cast<size_t>(std::numeric_limits<jsize>::max())) {
+            throw std::logic_error("LLVM IR exceeds the JVM byte array limit");
+        }
+    });
+    if (env->ExceptionCheck()) return nullptr;
+    const auto size = static_cast<jsize>(bytes.size());
+    auto result = env->NewByteArray(size);
+    if (result && size != 0) {
+        env->SetByteArrayRegion(result, 0, size, reinterpret_cast<const jbyte *>(bytes.data()));
+        if (env->ExceptionCheck()) return nullptr;
+    }
+    return result;
+}
+
 jstring JNICALL verifyModule(JNIEnv *env, jclass, jlong id) {
     return guarded(env, [&] { return toJavaString(env, moduleDiagnostics(module(id))); });
 }
@@ -209,7 +236,7 @@ jstring JNICALL printModule(JNIEnv *env, jclass, jlong id) {
     return guarded(env, [&] {
         std::string text;
         llvm::raw_string_ostream out(text);
-        module(id).print(out, nullptr);
+        writeIr(module(id), out, /*bitcode=*/false);
         return toJavaString(env, text);
     });
 }
@@ -363,6 +390,7 @@ bool registerPasses(JNIEnv *env) {
     const JNINativeMethod methods[] = {
         IR_JNI_METHOD("parseModule", "(JLjava/lang/String;)J", parseModule),
         IR_JNI_METHOD("writeModule", "(JLjava/lang/String;Z)V", writeModule),
+        IR_JNI_METHOD("serializeModule", "(JZ)[B", serializeModule),
         IR_JNI_METHOD("verifyModule", "(J)Ljava/lang/String;", verifyModule),
         IR_JNI_METHOD("printModule", "(J)Ljava/lang/String;", printModule),
         IR_JNI_METHOD("configureModule", "(JLjava/lang/String;)V", configureModule),

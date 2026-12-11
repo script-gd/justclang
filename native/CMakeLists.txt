@@ -40,6 +40,13 @@ if(WIN32)
 else()
   target_compile_options(gdcc_jni_probe PRIVATE -fexceptions)
 endif()
+if(NOT LLVM_ENABLE_RTTI)
+  if(MSVC)
+    target_compile_options(gdcc_jni_probe PRIVATE /GR-)
+  else()
+    target_compile_options(gdcc_jni_probe PRIVATE -fno-rtti)
+  endif()
+endif()
 
 llvm_map_components_to_libnames(GDCC_TARGET_LIBS
   X86CodeGen X86AsmParser X86Desc X86Info

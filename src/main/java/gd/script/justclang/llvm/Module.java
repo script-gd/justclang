@@ -4,6 +4,8 @@ import gd.script.justclang.IrFormat;
 import gd.script.justclang.Target;
 
 import java.io.IOException;
+import java.io.OutputStream;
+import java.nio.ByteBuffer;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Objects;
@@ -82,6 +84,36 @@ public final class Module implements AutoCloseable {
     /** Returns the textual LLVM assembly of this module. */
     public String print() {
         return PassNative.printModule(handle());
+    }
+
+    /**
+     * Returns a read-only snapshot at position zero. The buffer remains valid after
+     * the module or context closes. Text is encoded as UTF-8.
+     */
+    public ByteBuffer toByteBuffer(IrFormat format) {
+        return ByteBuffer.wrap(serialize(format)).asReadOnlyBuffer();
+    }
+
+    /**
+     * Writes the IR starting at the destination's current position and advances it
+     * by the number of bytes written. An undersized buffer is left untouched.
+     * Text is encoded as UTF-8.
+     */
+    public void write(ByteBuffer output, IrFormat format) {
+        Objects.requireNonNull(output, "output").put(serialize(format));
+    }
+
+    /**
+     * Writes the IR to a caller-owned stream. Text is encoded as UTF-8.
+     * The caller controls when to flush or close the stream.
+     */
+    public void write(OutputStream output, IrFormat format) throws IOException {
+        Objects.requireNonNull(output, "output").write(serialize(format));
+    }
+
+    private byte[] serialize(IrFormat format) {
+        return PassNative.serializeModule(handle(),
+                Objects.requireNonNull(format, "format") == IrFormat.BITCODE);
     }
 
     public boolean isClosed() {

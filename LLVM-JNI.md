@@ -8,7 +8,8 @@ Use this checklist when adding a type, instruction, analysis, pass, or native en
 - [ ] Preserve LLVM semantics. For example, `IRBuilder.createAdd` returns `Value` because the builder may fold the operation to a constant. Loads, GEPs, and calls accept explicit types for opaque pointers.
 - [ ] Use `AutoCloseable` for owning objects. Keep borrowed handles private and check their context, type, and lifetime at the native boundary.
 - [ ] Make mutation and ownership transfers explicit. A deleted value invalidates its Java handle. A replacement changes the uses of the old value while retaining the identities of the two values.
-- [ ] Work with the selected target's actual triple and data layout. Write or read LLVM assembly and bitcode with `Path`, then use the existing compilation and link requests.
+- [ ] Work with the selected target's actual triple and data layout. Support `Path` for parsing and writing LLVM assembly and bitcode, then use the existing compilation and link requests.
+- [ ] Return in-memory output in Java-owned storage. Serialize before writing to a caller-owned buffer or stream. Run stream callbacks outside the native recovery and serialization scope.
 
 ## JNI and LLVM
 
@@ -22,7 +23,7 @@ Use this checklist when adding a type, instruction, analysis, pass, or native en
 ## Tests
 
 - [ ] Test Java API contracts, JNI method registration, and failure propagation.
-- [ ] Exercise type and value creation, instructions, control flow, uses, module I/O, and module and function optimizers. Include cross-context inputs, closed handles, and errors followed by a valid operation.
+- [ ] Exercise type and value creation, instructions, control flow, uses, module I/O, and module and function optimizers. Include cross-context inputs, closed handles, and errors followed by a valid operation. Compare in-memory IR and bitcode with the bytes written to disk.
 - [ ] Compile Java-built IR into a native library and executable. Check the binary format and target on all six cross targets, and run the host artifacts.
 - [ ] Run the GDCC-generated extension fixture through Clang, Java LLVM optimization, JustClang code generation, and LLD. Check the extension entry point and run the Linux x64 extension in Godot.
 - [ ] Run native tests with the six staged libraries. Run the bundled tests with the fat JAR and a host-trimmed JAR. Verify that JVM signal dispositions survive the test operations.

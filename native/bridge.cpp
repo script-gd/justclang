@@ -37,6 +37,7 @@
 #include <atomic>
 #include <cstdint>
 #include <cstring>
+#include <exception>
 #include <functional>
 #include <limits>
 #include <memory>
@@ -108,6 +109,19 @@ public:
     RecoveryScope(const RecoveryScope &) = delete;
     RecoveryScope &operator=(const RecoveryScope &) = delete;
 };
+
+bool runRecoverably(llvm::CrashRecoveryContext &crc, llvm::function_ref<void()> operation,
+                    std::exception_ptr &exception) {
+    // LLVM Support is built without C++ exception handling. Catch before
+    // control would unwind through CrashRecoveryContext::RunSafely.
+    return crc.RunSafely([&] {
+        try {
+            operation();
+        } catch (...) {
+            exception = std::current_exception();
+        }
+    });
+}
 
 std::vector<const char *> ptrs(const std::vector<std::string> &args) {
     std::vector<const char *> out;
@@ -385,8 +399,9 @@ Result runNative(int op, const std::vector<std::string> &args) {
             llvm::CrashRecoveryContext crc;
             crc.DumpStackAndCleanupOnFailure = false;
             bool returned = true;
+            std::exception_ptr exception;
             try {
-                returned = crc.RunSafely([&] {
+                returned = runRecoverably(crc, [&] {
                     if (isClangOperation(op)) {
                         justclang::ir::initializeTargetsOnce();
                         result.code = clangCompile(op, argv, diagnostics);
@@ -403,7 +418,8 @@ Result runNative(int op, const std::vector<std::string> &args) {
                     auto linked = lld::lldMain(linkArgs, diagnostics, diagnostics, drivers);
                     result.code = linked.retCode;
                     result.canRunAgain = linked.canRunAgain;
-                });
+                }, exception);
+                if (exception) std::rethrow_exception(exception);
             } catch (const std::exception &e) {
                 result.code = 73;
                 result.canRunAgain = false;
@@ -545,20 +561,29 @@ void initializeTargetsOnce() {
 }
 
 void runIrGuarded(const std::function<void()> &operation) {
-    std::lock_guard<std::mutex> lock(gate);
-    if (poisoned) throw std::logic_error("JustClang native compiler must be restarted");
-
     // The recovery target is inside this native call. Functions in this scope
     // must neither invoke user Java code nor transfer control to another thread.
     FatalState fatal;
-    RecoveryScope recovery(fatal);
-    llvm::CrashRecoveryContext crc;
-    crc.DumpStackAndCleanupOnFailure = false;
-    if (!crc.RunSafely(operation)) {
-        poisoned = true;
-        if (fatal.message[0]) throw std::logic_error(std::string("LLVM fatal: ") + fatal.message);
-        throw std::logic_error("LLVM stopped the IR operation with code " + std::to_string(crc.RetCode));
+    std::exception_ptr exception;
+    bool returned;
+    int recoveryCode = 0;
+    {
+        std::lock_guard<std::mutex> lock(gate);
+        if (poisoned) throw std::logic_error("JustClang native compiler must be restarted");
+        RecoveryScope recovery(fatal);
+        llvm::CrashRecoveryContext crc;
+        crc.DumpStackAndCleanupOnFailure = false;
+        returned = runRecoverably(crc, operation, exception);
+        if (!returned) {
+            poisoned = true;
+            recoveryCode = crc.RetCode;
+        }
     }
+    if (!returned) {
+        if (fatal.message[0]) throw std::logic_error(std::string("LLVM fatal: ") + fatal.message);
+        throw std::logic_error("LLVM stopped the IR operation with code " + std::to_string(recoveryCode));
+    }
+    if (exception) std::rethrow_exception(exception);
 }
 
 bool readJavaUtf8(JNIEnv *env, jstring input, std::string &result) {

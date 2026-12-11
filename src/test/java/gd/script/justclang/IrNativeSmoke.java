@@ -21,6 +21,7 @@ import gd.script.justclang.llvm.Linker;
 import gd.script.justclang.llvm.LoopInfo;
 import gd.script.justclang.llvm.MDNode;
 import gd.script.justclang.llvm.MDString;
+import gd.script.justclang.llvm.Module;
 import gd.script.justclang.llvm.OptimizationLevel;
 import gd.script.justclang.llvm.PassBuilder;
 import gd.script.justclang.llvm.StructType;
@@ -28,8 +29,14 @@ import gd.script.justclang.llvm.SyncScope;
 import gd.script.justclang.llvm.Type;
 import gd.script.justclang.llvm.VectorType;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.math.BigInteger;
+import java.nio.BufferOverflowException;
+import java.nio.ByteBuffer;
+import java.nio.ReadOnlyBufferException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
@@ -44,6 +51,7 @@ final class IrNativeSmoke {
         testVectorsAtomicsAndSwitch(clang, work);
         testModuleAndBuilderLifetimes(clang);
         testDiagnosticsAndPasses(clang, work);
+        testModuleSerialization(clang, work);
         testLoopAnalysis(clang, work);
         testMetadataAndAttributes(clang, work);
         testModuleLinking(clang, work);
@@ -328,6 +336,128 @@ final class IrNativeSmoke {
             check(ir.contains("trunc i64") && ir.contains("shufflevector") && ir.contains("atomicrmw add")
                     && ir.contains("cmpxchg") && ir.contains("fence syncscope")
                     && ir.contains("switch i32"), "cast, vector, atomic and switch instructions");
+        }
+    }
+
+    private static void testModuleSerialization(JustClang clang, Path work) throws Exception {
+        try (var context = clang.llvmContext();
+             var module = context.createModule("serialization");
+             var builder = new IRBuilder(context)) {
+            var i32 = Type.getInt32Ty(context);
+            var signature = FunctionType.get(i32, List.of(), false);
+            String functionName = "輸出🧪";
+            var function = Function.create(signature, Linkage.EXTERNAL, functionName, module);
+            builder.setInsertPoint(BasicBlock.create(context, "entry", function));
+            builder.createRet(ConstantInt.get(i32, 42));
+            module.verify();
+
+            for (IrFormat format : IrFormat.values()) {
+                String extension = format == IrFormat.TEXT ? ".ll" : ".bc";
+                Path file = work.resolve("serialization" + extension);
+                module.write(file, format);
+                byte[] expected = Files.readAllBytes(file);
+                check(expected.length > 0, "nonempty " + format + " serialization");
+                if (format == IrFormat.TEXT) {
+                    check(module.print().equals(new String(expected, StandardCharsets.UTF_8)),
+                            "String uses textual assembly");
+                }
+
+                var snapshot = module.toByteBuffer(format);
+                check(snapshot.isReadOnly() && snapshot.position() == 0
+                                && snapshot.remaining() == expected.length,
+                        "read-only " + format + " snapshot");
+                check(snapshot.equals(ByteBuffer.wrap(expected)), "snapshot and file bytes agree");
+
+                checkBufferWrite(module, format, expected, ByteBuffer.allocate(expected.length + 3));
+                checkBufferWrite(module, format, expected, ByteBuffer.allocateDirect(expected.length + 3));
+                byte[] original = new byte[expected.length + 1];
+                Arrays.fill(original, (byte) 0x5a);
+                var shortBuffer = ByteBuffer.wrap(original.clone()).position(1).limit(expected.length);
+                expect(BufferOverflowException.class, () -> module.write(shortBuffer, format));
+                check(shortBuffer.position() == 1 && shortBuffer.limit() == expected.length
+                                && Arrays.equals(shortBuffer.array(), original),
+                        "overflow preserves buffer bytes and position");
+                expect(ReadOnlyBufferException.class, () -> module.write(snapshot, format));
+                check(snapshot.position() == 0, "read-only buffer rejection preserves position");
+
+                var stream = new SerializationStream();
+                module.write(stream, format);
+                check(Arrays.equals(stream.toByteArray(), expected), "stream and file bytes agree");
+                check(!stream.flushed && !stream.closed, "stream lifecycle is caller-owned");
+                Path copy = work.resolve("serialization-stream" + extension);
+                Files.write(copy, stream.toByteArray());
+                try (var roundTrip = context.parseModule(copy)) {
+                    roundTrip.verify();
+                    check(roundTrip.getFunction(functionName) != null, "stream round trip for " + format);
+                }
+            }
+
+            var sinkFailure = new IOException("test stream failure");
+            var failingStream = new OutputStream() {
+                @Override
+                public void write(int value) throws IOException {
+                    throw sinkFailure;
+                }
+            };
+            try {
+                module.write(failingStream, IrFormat.TEXT);
+                throw new AssertionError("Expected stream write failure");
+            } catch (IOException failure) {
+                check(failure == sinkFailure, "stream write exception propagates");
+            }
+            module.verify();
+
+            byte[] savedAssembly = module.print().getBytes(StandardCharsets.UTF_8);
+            var saved = module.toByteBuffer(IrFormat.TEXT);
+            module.close();
+            check(saved.equals(ByteBuffer.wrap(savedAssembly)), "snapshot survives closing its LLVM module");
+            expect(IllegalStateException.class, module::print);
+            expect(IllegalStateException.class, () -> module.toByteBuffer(IrFormat.TEXT));
+            expect(IllegalStateException.class, () -> module.write(ByteBuffer.allocate(1), IrFormat.TEXT));
+            expect(IllegalStateException.class, () -> module.write(new SerializationStream(), IrFormat.TEXT));
+
+            try (var invalid = context.createModule("invalid_serialization")) {
+                var unterminated = Function.create(signature, Linkage.EXTERNAL, "unterminated", invalid);
+                BasicBlock.create(context, "entry", unterminated);
+                var stream = new SerializationStream();
+                var buffer = ByteBuffer.wrap(new byte[]{7, 8, 9}).position(1);
+                expect(IllegalStateException.class, () -> invalid.toByteBuffer(IrFormat.BITCODE));
+                expect(IllegalStateException.class, () -> invalid.write(stream, IrFormat.BITCODE));
+                expect(IllegalStateException.class, () -> invalid.write(buffer, IrFormat.BITCODE));
+                check(stream.size() == 0 && !stream.flushed && !stream.closed
+                                && buffer.position() == 1 && Arrays.equals(buffer.array(), new byte[]{7, 8, 9}),
+                        "bitcode validation failure leaves caller-owned destinations untouched");
+            }
+        }
+    }
+
+    private static void checkBufferWrite(Module module, IrFormat format, byte[] expected, ByteBuffer buffer) {
+        byte marker = 0x5a;
+        buffer.put(1, marker);
+        int end = expected.length + 2;
+        buffer.put(end, marker);
+        buffer.position(2).limit(end);
+        module.write(buffer, format);
+        check(buffer.position() == end && buffer.limit() == end,
+                "buffer write respects position and limit");
+        check(buffer.duplicate().position(2).equals(ByteBuffer.wrap(expected)),
+                "buffer and file bytes agree");
+        buffer.clear();
+        check(buffer.get(1) == marker && buffer.get(end) == marker, "buffer write preserves adjacent bytes");
+    }
+
+    private static final class SerializationStream extends ByteArrayOutputStream {
+        private boolean flushed;
+        private boolean closed;
+
+        @Override
+        public void flush() {
+            flushed = true;
+        }
+
+        @Override
+        public void close() {
+            closed = true;
         }
     }
 
