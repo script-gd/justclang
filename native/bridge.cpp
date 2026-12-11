@@ -67,6 +67,11 @@ bool registerBuilder(JNIEnv *);
 bool registerPasses(JNIEnv *);
 bool registerMetadata(JNIEnv *);
 bool registerConstants(JNIEnv *);
+bool registerAbi(JNIEnv *);
+bool registerSymbols(JNIEnv *);
+bool registerCfg(JNIEnv *);
+bool registerIntrinsics(JNIEnv *);
+bool registerDebug(JNIEnv *);
 }
 
 namespace {
@@ -602,7 +607,9 @@ extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *) {
     auto *env = static_cast<JNIEnv *>(raw);
     using namespace justclang::ir;
     return registerCore(env) && registerBuilder(env) && registerPasses(env) &&
-           registerMetadata(env) && registerConstants(env)
+           registerMetadata(env) && registerConstants(env) && registerAbi(env) &&
+           registerSymbols(env) && registerCfg(env) && registerIntrinsics(env) &&
+           registerDebug(env)
         ? JNI_VERSION_1_8 : JNI_ERR;
 }
 

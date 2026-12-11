@@ -6,6 +6,7 @@
 #include <llvm/IR/DerivedTypes.h>
 #include <llvm/IR/Function.h>
 #include <llvm/IR/IRBuilder.h>
+#include <llvm/IR/InlineAsm.h>
 #include <llvm/IR/Instructions.h>
 #include <llvm/IR/Module.h>
 #include <llvm/Support/AtomicOrdering.h>
@@ -15,6 +16,7 @@
 #include <array>
 #include <cstdint>
 #include <iterator>
+#include <limits>
 #include <optional>
 #include <stdexcept>
 #include <vector>
@@ -25,8 +27,7 @@ using namespace llvm;
 
 enum class Position { Normal, Phi, Terminator, LandingPad };
 
-IRBuilder<> &at(jlong id, Position position = Position::Normal) {
-    auto &result = builder(id);
+void checkPosition(IRBuilder<> &result, Position position) {
     auto *block = result.GetInsertBlock();
     if (!block || !block->getParent() || !block->getModule()) {
         throw std::logic_error("IRBuilder requires an insertion point in an attached function");
@@ -52,6 +53,11 @@ IRBuilder<> &at(jlong id, Position position = Position::Normal) {
     } else if (where != end && (isa<PHINode>(*where) || where->isEHPad())) {
         throw std::logic_error("An ordinary instruction must follow PHI nodes and exception pads");
     }
+}
+
+IRBuilder<> &at(jlong id, Position position = Position::Normal) {
+    auto &result = builder(id);
+    checkPosition(result, position);
     return result;
 }
 
@@ -106,8 +112,7 @@ void requireMemoryType(Type *ty) {
 }
 
 MaybeAlign optionalAlignment(jint alignment) {
-    if (alignment < 0 || static_cast<unsigned>(alignment) > Value::MaximumAlignment ||
-        (alignment && !isPowerOf2_32(static_cast<uint32_t>(alignment)))) {
+    if (alignment < 0 || (alignment && !isPowerOf2_32(static_cast<uint32_t>(alignment)))) {
         throw std::invalid_argument("Alignment must be zero or a supported power of two");
     }
     return MaybeAlign(static_cast<unsigned>(alignment));
@@ -131,8 +136,25 @@ AtomicOrdering ordering(jint ordinal) {
     return enumValue(values, ordinal);
 }
 
-SyncScope::ID scope(jboolean singleThread) {
-    return singleThread ? SyncScope::SingleThread : SyncScope::System;
+SyncScope::ID scope(LLVMContext &context, StringRef name) {
+    if (name.empty()) return SyncScope::System;
+    if (name == "singlethread") return SyncScope::SingleThread;
+    SmallVector<StringRef, 8> existing;
+    context.getSyncScopeNames(existing);
+    if (existing.size() > std::numeric_limits<SyncScope::ID>::max() &&
+        std::find(existing.begin(), existing.end(), name) == existing.end()) {
+        throw std::invalid_argument("Too many LLVM synchronization scopes in this context");
+    }
+    return context.getOrInsertSyncScopeID(name);
+}
+
+GEPNoWrapFlags gepFlags(jint mask) {
+    if (mask < 0 || mask > 7) throw std::invalid_argument("Invalid GEP flags");
+    auto result = GEPNoWrapFlags::none();
+    if (mask & 1) result |= GEPNoWrapFlags::inBounds();
+    if (mask & 2) result |= GEPNoWrapFlags::noUnsignedSignedWrap();
+    if (mask & 4) result |= GEPNoWrapFlags::noUnsignedWrap();
+    return result;
 }
 
 void requireAtomicSize(Type *ty, const DataLayout &layout) {
@@ -175,6 +197,129 @@ jlong JNICALL getInsertBlock(JNIEnv *env, jclass, jlong id) {
     });
 }
 
+jlongArray JNICALL saveInsertionPoint(JNIEnv *env, jclass, jlong id) {
+    return guarded(env, [&] {
+        auto *block = builderInsertBlock(id);
+        if (!block) return toJavaLongArray(env, {0, 0});
+        auto position = builder(id).GetInsertPoint();
+        return toJavaLongArray(env, {rememberValue(block),
+                                    position == block->end() ? 0 : rememberValue(&*position)});
+    });
+}
+
+void JNICALL positionBuilder(JNIEnv *env, jclass, jlong id, jlong valueId, jint mode) {
+    guarded(env, [&] {
+        if (mode == 0) {
+            auto &instruction = asValue<Instruction>(valueId);
+            auto *block = instruction.getParent();
+            if (!block || instruction.isTerminator())
+                throw std::invalid_argument("Expected an attached non-terminator instruction");
+            auto next = std::next(instruction.getIterator());
+            if (next == block->end()) setBuilderInsertPoint(id, block);
+            else setBuilderInsertPoint(id, &*next);
+            return;
+        }
+        if (mode == 1) {
+            auto &block = asValue<BasicBlock>(valueId);
+            auto first = block.getFirstInsertionPt();
+            if (first == block.end()) setBuilderInsertPoint(id, &block);
+            else setBuilderInsertPoint(id, &*first);
+            return;
+        }
+        auto &function = asValue<Function>(valueId);
+        if (mode != 2 || function.isDeclaration() || &function.getContext() != &builderContext(id))
+            throw std::invalid_argument("Expected a function definition in the builder context");
+        auto &state = builderState(id);
+        state.SetInsertPointPastAllocas(&function);
+        auto &block = function.getEntryBlock();
+        auto position = state.GetInsertPoint();
+        if (position == block.end()) setBuilderInsertPoint(id, &block);
+        else setBuilderInsertPoint(id, &*position);
+    });
+}
+
+FastMathFlags fastMathFlags(jint mask) {
+    if (mask < 0 || mask > 127) throw std::invalid_argument("Invalid fast-math flags");
+    FastMathFlags flags;
+    flags.setAllowReassoc(mask & 1);
+    flags.setNoNaNs(mask & 2);
+    flags.setNoInfs(mask & 4);
+    flags.setNoSignedZeros(mask & 8);
+    flags.setAllowReciprocal(mask & 16);
+    flags.setAllowContract(mask & 32);
+    flags.setApproxFunc(mask & 64);
+    return flags;
+}
+
+jint fastMathMask(FastMathFlags flags) {
+    return (flags.allowReassoc() ? 1 : 0) | (flags.noNaNs() ? 2 : 0) |
+           (flags.noInfs() ? 4 : 0) | (flags.noSignedZeros() ? 8 : 0) |
+           (flags.allowReciprocal() ? 16 : 0) | (flags.allowContract() ? 32 : 0) |
+           (flags.approxFunc() ? 64 : 0);
+}
+
+void JNICALL setFastMathFlags(JNIEnv *env, jclass, jlong id, jint mask) {
+    guarded(env, [&] { builderState(id).setFastMathFlags(fastMathFlags(mask)); });
+}
+
+jint JNICALL getFastMathFlags(JNIEnv *env, jclass, jlong id) {
+    return guarded(env, [&] { return fastMathMask(builderState(id).getFastMathFlags()); });
+}
+
+Instruction &fpInstruction(jlong id) {
+    auto &result = asValue<Instruction>(id);
+    if (!isa<FPMathOperator>(result)) throw std::invalid_argument("LLVM instruction does not accept fast-math flags");
+    return result;
+}
+
+jint JNICALL getInstructionFastMathFlags(JNIEnv *env, jclass, jlong id) {
+    return guarded(env, [&] { return fastMathMask(fpInstruction(id).getFastMathFlags()); });
+}
+
+void JNICALL setInstructionFastMathFlags(JNIEnv *env, jclass, jlong id, jint mask) {
+    guarded(env, [&] { fpInstruction(id).copyFastMathFlags(fastMathFlags(mask)); });
+}
+
+jint JNICALL getGEPFlags(JNIEnv *env, jclass, jlong id) {
+    return guarded(env, [&]() -> jint {
+        auto flags = asValue<GetElementPtrInst>(id).getNoWrapFlags();
+        return (flags.isInBounds() ? 1 : 0) | (flags.hasNoUnsignedSignedWrap() ? 2 : 0) |
+               (flags.hasNoUnsignedWrap() ? 4 : 0);
+    });
+}
+
+void JNICALL setGEPFlags(JNIEnv *env, jclass, jlong id, jint mask) {
+    guarded(env, [&] { asValue<GetElementPtrInst>(id).setNoWrapFlags(gepFlags(mask)); });
+}
+
+void JNICALL setSameSign(JNIEnv *env, jclass, jlong id, jboolean enabled) {
+    guarded(env, [&] { asValue<ICmpInst>(id).setSameSign(enabled); });
+}
+
+void JNICALL setDisjoint(JNIEnv *env, jclass, jlong id, jboolean enabled) {
+    guarded(env, [&] { asValue<PossiblyDisjointInst>(id).setIsDisjoint(enabled); });
+}
+
+void JNICALL setConstrainedFP(JNIEnv *env, jclass, jlong id, jboolean enabled,
+                             jint roundingMode, jint exceptionBehavior) {
+    guarded(env, [&] {
+        constexpr std::array modes{RoundingMode::Dynamic, RoundingMode::NearestTiesToEven,
+            RoundingMode::TowardZero, RoundingMode::TowardPositive, RoundingMode::TowardNegative,
+            RoundingMode::NearestTiesToAway};
+        constexpr std::array behaviors{fp::ebIgnore, fp::ebMayTrap, fp::ebStrict};
+        auto mode = enumValue(modes, roundingMode);
+        auto behavior = enumValue(behaviors, exceptionBehavior);
+        auto &ir = builderState(id);
+        ir.setDefaultConstrainedRounding(mode);
+        ir.setDefaultConstrainedExcept(behavior);
+        ir.setIsFPConstrained(enabled);
+    });
+}
+
+void JNICALL setConstrainedFPFunctionAttr(JNIEnv *env, jclass, jlong id) {
+    guarded(env, [&] { builder(id).setConstrainedFPFunctionAttr(); });
+}
+
 void JNICALL insert(JNIEnv *env, jclass, jlong id, jlong instructionId) {
     guarded(env, [&] {
         auto &instruction = asValue<Instruction>(instructionId);
@@ -215,6 +360,11 @@ jlong JNICALL binary(JNIEnv *env, jclass, jlong id, jint op, jlong left, jlong r
         case Instruction::SDiv: return rememberValue(ir.CreateSDiv(lhs, rhs, name, exact));
         case Instruction::LShr: return rememberValue(ir.CreateLShr(lhs, rhs, name, exact));
         case Instruction::AShr: return rememberValue(ir.CreateAShr(lhs, rhs, name, exact));
+        case Instruction::FAdd: return rememberValue(ir.CreateFAdd(lhs, rhs, name));
+        case Instruction::FSub: return rememberValue(ir.CreateFSub(lhs, rhs, name));
+        case Instruction::FMul: return rememberValue(ir.CreateFMul(lhs, rhs, name));
+        case Instruction::FDiv: return rememberValue(ir.CreateFDiv(lhs, rhs, name));
+        case Instruction::FRem: return rememberValue(ir.CreateFRem(lhs, rhs, name));
         default: return rememberValue(ir.CreateBinOp(opcode, lhs, rhs, name));
         }
     });
@@ -246,7 +396,7 @@ jlong JNICALL unary(JNIEnv *env, jclass, jlong id, jint op, jlong input, jstring
 }
 
 jlong JNICALL compare(JNIEnv *env, jclass, jlong id, jboolean floating, jint predicate,
-                      jlong left, jlong right, jstring label) {
+                      jlong left, jlong right, jstring label, jboolean signaling) {
     return guarded(env, [&] {
         auto &ir = at(id);
         auto *lhs = operand(ir, left);
@@ -260,7 +410,8 @@ jlong JNICALL compare(JNIEnv *env, jclass, jlong id, jboolean floating, jint pre
                 CmpInst::FCMP_UNO, CmpInst::FCMP_UEQ, CmpInst::FCMP_UGT, CmpInst::FCMP_UGE, CmpInst::FCMP_ULT,
                 CmpInst::FCMP_ULE, CmpInst::FCMP_UNE, CmpInst::FCMP_TRUE};
             if (!ty->isFPOrFPVectorTy()) throw std::invalid_argument("Expected a floating-point type");
-            return rememberValue(ir.CreateFCmp(enumValue(predicates, predicate), lhs, rhs, name));
+            auto p = enumValue(predicates, predicate);
+            return rememberValue(signaling ? ir.CreateFCmpS(p, lhs, rhs, name) : ir.CreateFCmp(p, lhs, rhs, name));
         }
         constexpr std::array predicates{CmpInst::ICMP_EQ, CmpInst::ICMP_NE, CmpInst::ICMP_UGT, CmpInst::ICMP_UGE,
             CmpInst::ICMP_ULT, CmpInst::ICMP_ULE, CmpInst::ICMP_SGT, CmpInst::ICMP_SGE, CmpInst::ICMP_SLT,
@@ -272,7 +423,7 @@ jlong JNICALL compare(JNIEnv *env, jclass, jlong id, jboolean floating, jint pre
     });
 }
 
-jlong JNICALL castValue(JNIEnv *env, jclass, jlong id, jint op, jlong input, jlong typeId, jstring label) {
+jlong JNICALL castValue(JNIEnv *env, jclass, jlong id, jint op, jlong input, jlong typeId, jstring label, jint flags) {
     return guarded(env, [&] {
         auto &ir = at(id);
         auto *arg = operand(ir, input);
@@ -282,7 +433,18 @@ jlong JNICALL castValue(JNIEnv *env, jclass, jlong id, jint op, jlong input, jlo
             Instruction::PtrToInt, Instruction::IntToPtr, Instruction::BitCast, Instruction::AddrSpaceCast};
         auto opcode = enumValue(opcodes, op);
         if (!CastInst::castIsValid(opcode, arg, ty)) throw std::invalid_argument("Invalid LLVM cast types");
-        return rememberValue(ir.CreateCast(opcode, arg, ty, utf8(env, label)));
+        const auto name = utf8(env, label);
+        switch (opcode) {
+        case Instruction::Trunc: return rememberValue(ir.CreateTrunc(arg, ty, name, flags & 1, flags & 2));
+        case Instruction::ZExt: return rememberValue(ir.CreateZExt(arg, ty, name, flags & 8));
+        case Instruction::FPToUI: return rememberValue(ir.CreateFPToUI(arg, ty, name));
+        case Instruction::FPToSI: return rememberValue(ir.CreateFPToSI(arg, ty, name));
+        case Instruction::UIToFP: return rememberValue(ir.CreateUIToFP(arg, ty, name, flags & 8));
+        case Instruction::SIToFP: return rememberValue(ir.CreateSIToFP(arg, ty, name));
+        case Instruction::FPTrunc: return rememberValue(ir.CreateFPTrunc(arg, ty, name));
+        case Instruction::FPExt: return rememberValue(ir.CreateFPExt(arg, ty, name));
+        default: return rememberValue(ir.CreateCast(opcode, arg, ty, name));
+        }
     });
 }
 
@@ -320,31 +482,51 @@ jlong JNICALL allocaValue(JNIEnv *env, jclass, jlong id, jlong typeId, jlong cou
 }
 
 jlong JNICALL loadValue(JNIEnv *env, jclass, jlong id, jlong typeId, jlong pointer, jboolean isVolatile,
-                        jint alignment, jstring label) {
+                        jint alignment, jstring label, jint memoryOrdering, jstring scopeName) {
     return guarded(env, [&] {
         auto &ir = at(id);
         auto *ty = builderType(ir, typeId);
         auto *ptr = operand(ir, pointer);
         requireMemoryType(ty);
         requirePointer(*ptr);
-        return rememberValue(ir.CreateAlignedLoad(ty, ptr, optionalAlignment(alignment),
-                                                  isVolatile, utf8(env, label)));
+        auto order = ordering(memoryOrdering);
+        if (order == AtomicOrdering::Release || order == AtomicOrdering::AcquireRelease)
+            throw std::invalid_argument("Invalid atomic load ordering");
+        SyncScope::ID sync = SyncScope::System;
+        if (order != AtomicOrdering::NotAtomic) {
+            requireAtomicAccess(ty, ir.GetInsertBlock()->getDataLayout());
+            sync = scope(ir.getContext(), utf8(env, scopeName));
+        }
+        auto *result = ir.CreateAlignedLoad(ty, ptr, optionalAlignment(alignment), isVolatile, utf8(env, label));
+        result->setAtomic(order, sync);
+        return rememberValue(result);
     });
 }
 
-jlong JNICALL storeValue(JNIEnv *env, jclass, jlong id, jlong input, jlong pointer, jboolean isVolatile, jint alignment) {
+jlong JNICALL storeValue(JNIEnv *env, jclass, jlong id, jlong input, jlong pointer, jboolean isVolatile,
+                         jint alignment, jint memoryOrdering, jstring scopeName) {
     return guarded(env, [&] {
         auto &ir = at(id);
         auto *stored = operand(ir, input);
         auto *ptr = operand(ir, pointer);
         requireMemoryType(stored->getType());
         requirePointer(*ptr);
-        return rememberValue(ir.CreateAlignedStore(stored, ptr, optionalAlignment(alignment), isVolatile));
+        auto order = ordering(memoryOrdering);
+        if (order == AtomicOrdering::Acquire || order == AtomicOrdering::AcquireRelease)
+            throw std::invalid_argument("Invalid atomic store ordering");
+        SyncScope::ID sync = SyncScope::System;
+        if (order != AtomicOrdering::NotAtomic) {
+            requireAtomicAccess(stored->getType(), ir.GetInsertBlock()->getDataLayout());
+            sync = scope(ir.getContext(), utf8(env, scopeName));
+        }
+        auto *result = ir.CreateAlignedStore(stored, ptr, optionalAlignment(alignment), isVolatile);
+        result->setAtomic(order, sync);
+        return rememberValue(result);
     });
 }
 
 jlong JNICALL gepValue(JNIEnv *env, jclass, jlong id, jlong typeId, jlong pointer, jlongArray indices,
-                       jboolean inBounds, jstring label) {
+                       jint flags, jstring label) {
     return guarded(env, [&] {
         auto &ir = at(id);
         auto *ty = builderType(ir, typeId);
@@ -367,17 +549,18 @@ jlong JNICALL gepValue(JNIEnv *env, jclass, jlong id, jlong typeId, jlong pointe
         }
         if (!GetElementPtrInst::getIndexedType(ty, args)) throw std::invalid_argument("Invalid GEP indices");
         const auto name = utf8(env, label);
-        return rememberValue(inBounds ? ir.CreateInBoundsGEP(ty, ptr, args, name) : ir.CreateGEP(ty, ptr, args, name));
+        return rememberValue(ir.CreateGEP(ty, ptr, args, name, gepFlags(flags)));
     });
 }
 
-void JNICALL setMemoryOrdering(JNIEnv *env, jclass, jlong id, jint ordinal, jboolean singleThread) {
+void JNICALL setMemoryOrdering(JNIEnv *env, jclass, jlong id, jint ordinal, jstring scopeName) {
     guarded(env, [&] {
         auto &instruction = asValue<Instruction>(id);
         auto order = ordering(ordinal);
         auto *module = instruction.getParent() ? instruction.getModule() : nullptr;
         if (order != AtomicOrdering::NotAtomic && !module) throw std::logic_error("Atomic access requires an attached module");
-        if (order == AtomicOrdering::NotAtomic && singleThread) {
+        auto name = utf8(env, scopeName);
+        if (order == AtomicOrdering::NotAtomic && !name.empty()) {
             throw std::invalid_argument("Non-atomic memory access requires system scope");
         }
         if (auto *load = dyn_cast<LoadInst>(&instruction)) {
@@ -385,7 +568,7 @@ void JNICALL setMemoryOrdering(JNIEnv *env, jclass, jlong id, jint ordinal, jboo
                 throw std::invalid_argument("Invalid atomic load ordering");
             }
             if (order != AtomicOrdering::NotAtomic) requireAtomicAccess(load->getType(), module->getDataLayout());
-            load->setAtomic(order, scope(singleThread));
+            load->setAtomic(order, scope(load->getContext(), name));
         } else if (auto *store = dyn_cast<StoreInst>(&instruction)) {
             if (order == AtomicOrdering::Acquire || order == AtomicOrdering::AcquireRelease) {
                 throw std::invalid_argument("Invalid atomic store ordering");
@@ -393,10 +576,19 @@ void JNICALL setMemoryOrdering(JNIEnv *env, jclass, jlong id, jint ordinal, jboo
             if (order != AtomicOrdering::NotAtomic) {
                 requireAtomicAccess(store->getValueOperand()->getType(), module->getDataLayout());
             }
-            store->setAtomic(order, scope(singleThread));
+            store->setAtomic(order, scope(store->getContext(), name));
         } else {
             throw std::invalid_argument("Atomic ordering requires a load or store");
         }
+    });
+}
+
+void JNICALL setAtomicVolatile(JNIEnv *env, jclass, jlong id, jboolean enabled) {
+    guarded(env, [&] {
+        auto &instruction = value(id);
+        if (auto *rmw = dyn_cast<AtomicRMWInst>(&instruction)) rmw->setVolatile(enabled);
+        else if (auto *cmp = dyn_cast<AtomicCmpXchgInst>(&instruction)) cmp->setVolatile(enabled);
+        else throw std::invalid_argument("Expected an atomic RMW or compare-and-exchange");
     });
 }
 
@@ -490,11 +682,72 @@ jlong JNICALL unreachable(JNIEnv *env, jclass, jlong id) {
     return guarded(env, [&] { return rememberValue(at(id, Position::Terminator).CreateUnreachable()); });
 }
 
+jlong JNICALL aggregateRet(JNIEnv *env, jclass, jlong id, jlongArray values) {
+    return guarded(env, [&] {
+        auto &ir = at(id, Position::Terminator);
+        auto *result = dyn_cast<StructType>(ir.getCurrentFunctionReturnType());
+        auto elements = operands(env, ir, values);
+        if (!result || result->isOpaque() || result->getNumElements() != elements.size())
+            throw std::invalid_argument("Aggregate return requires the function's struct result elements");
+        for (unsigned i = 0; i < elements.size(); ++i)
+            if (elements[i]->getType() != result->getElementType(i))
+                throw std::invalid_argument("Invalid aggregate return element type");
+        return rememberValue(ir.CreateAggregateRet(elements.data(), static_cast<unsigned>(elements.size())));
+    });
+}
+
+jlong JNICALL globalString(JNIEnv *env, jclass, jlong id, jlong moduleId, jbyteArray text,
+                          jstring label, jint addressSpace, jboolean addNull) {
+    return guarded(env, [&] {
+        if (!text || addressSpace < 0 || addressSpace >= (1 << 24))
+            throw std::invalid_argument("Invalid LLVM global string arguments");
+        auto &ir = moduleId == 0 ? builder(id) : builderState(id);
+        auto *owner = moduleId == 0 ? ir.GetInsertBlock()->getModule() : &module(moduleId);
+        if (!owner) throw std::logic_error("LLVM global string requires a module");
+        if (&owner->getContext() != &ir.getContext())
+            throw std::invalid_argument("LLVM module belongs to another context");
+        std::vector<jbyte> bytes(static_cast<size_t>(env->GetArrayLength(text)));
+        if (!bytes.empty()) {
+            env->GetByteArrayRegion(text, 0, static_cast<jsize>(bytes.size()), bytes.data());
+            if (env->ExceptionCheck()) throw std::runtime_error("Unable to read global string bytes");
+        }
+        StringRef contents = bytes.empty() ? StringRef() :
+                             StringRef(reinterpret_cast<const char *>(bytes.data()), bytes.size());
+        return rememberValue(ir.CreateGlobalString(contents, utf8(env, label),
+                                                  static_cast<unsigned>(addressSpace), owner, addNull));
+    });
+}
+
+jlong JNICALL intCast(JNIEnv *env, jclass, jlong id, jlong valueId, jlong typeId, jboolean isSigned,
+                      jstring label) {
+    return guarded(env, [&] {
+        auto &ir = at(id);
+        auto *input = operand(ir, valueId);
+        auto *target = builderType(ir, typeId);
+        if (!input->getType()->isIntOrIntVectorTy() || !target->isIntOrIntVectorTy())
+            throw std::invalid_argument("LLVM integer casts require integer or integer vector types");
+        if (input->getType() == target) return valueId;
+        auto *sourceVector = dyn_cast<VectorType>(input->getType());
+        auto *targetVector = dyn_cast<VectorType>(target);
+        if ((sourceVector == nullptr) != (targetVector == nullptr) ||
+            (sourceVector && sourceVector->getElementCount() != targetVector->getElementCount())) {
+            throw std::invalid_argument("LLVM integer cast vector lane counts differ");
+        }
+        auto op = CastInst::getCastOpcode(input, isSigned, target, isSigned);
+        if (!CastInst::castIsValid(op, input, target))
+            throw std::invalid_argument("Incompatible LLVM integer cast types");
+        return rememberValue(ir.CreateIntCast(input, target, isSigned, utf8(env, label)));
+    });
+}
+
 FunctionType *callSignature(IRBuilder<> &ir, jlong typeId, Value *callee, ArrayRef<Value *> args) {
     auto *signature = dyn_cast<FunctionType>(builderType(ir, typeId));
     if (!signature || !callee->getType()->isPointerTy()) throw std::invalid_argument("Expected a function type and callee pointer");
     if (auto *direct = dyn_cast<Function>(callee); direct && direct->getFunctionType() != signature) {
         throw std::invalid_argument("The call type differs from the direct callee type");
+    }
+    if (auto *assembly = dyn_cast<InlineAsm>(callee); assembly && assembly->getFunctionType() != signature) {
+        throw std::invalid_argument("The call type differs from the inline assembly type");
     }
     auto count = signature->getNumParams();
     if (args.size() < count || (!signature->isVarArg() && args.size() != count)) {
@@ -638,19 +891,20 @@ jlong JNICALL aggregateValue(JNIEnv *env, jclass, jlong id, jlong aggregateId, j
     });
 }
 
-jlong JNICALL fence(JNIEnv *env, jclass, jlong id, jint ordinal, jboolean singleThread) {
+jlong JNICALL fence(JNIEnv *env, jclass, jlong id, jint ordinal, jstring scopeName) {
     return guarded(env, [&] {
         auto order = ordering(ordinal);
         if (order == AtomicOrdering::NotAtomic || order == AtomicOrdering::Unordered ||
             order == AtomicOrdering::Monotonic) {
             throw std::invalid_argument("Invalid fence ordering");
         }
-        return rememberValue(at(id).CreateFence(order, scope(singleThread)));
+        auto &ir = at(id);
+        return rememberValue(ir.CreateFence(order, scope(ir.getContext(), utf8(env, scopeName))));
     });
 }
 
 jlong JNICALL atomicRmw(JNIEnv *env, jclass, jlong id, jint operation, jlong pointer, jlong input,
-                        jint ordinal, jint alignment, jboolean singleThread) {
+                        jint ordinal, jint alignment, jstring scopeName) {
     return guarded(env, [&] {
         auto &ir = at(id);
         auto *ptr = operand(ir, pointer);
@@ -672,12 +926,13 @@ jlong JNICALL atomicRmw(JNIEnv *env, jclass, jlong id, jint operation, jlong poi
         else if (AtomicRMWInst::isFPOperation(op)) valid = ty->isFPOrFPVectorTy() && !isa<ScalableVectorType>(ty);
         if (!valid) throw std::invalid_argument("Invalid atomic RMW value type");
         requireAtomicSize(ty, ir.GetInsertBlock()->getDataLayout());
-        return rememberValue(ir.CreateAtomicRMW(op, ptr, arg, optionalAlignment(alignment), order, scope(singleThread)));
+        return rememberValue(ir.CreateAtomicRMW(op, ptr, arg, optionalAlignment(alignment),
+                                               order, scope(ir.getContext(), utf8(env, scopeName))));
     });
 }
 
 jlong JNICALL atomicCmpXchg(JNIEnv *env, jclass, jlong id, jlong pointer, jlong expected, jlong replacement,
-                            jint onSuccess, jint onFailure, jint alignment, jboolean singleThread, jboolean weak) {
+                            jint onSuccess, jint onFailure, jint alignment, jstring scopeName, jboolean weak) {
     return guarded(env, [&] {
         auto &ir = at(id);
         auto *ptr = operand(ir, pointer);
@@ -694,12 +949,28 @@ jlong JNICALL atomicCmpXchg(JNIEnv *env, jclass, jlong id, jlong pointer, jlong 
         if (!AtomicCmpXchgInst::isValidSuccessOrdering(success) || !AtomicCmpXchgInst::isValidFailureOrdering(failure)) {
             throw std::invalid_argument("Invalid compare-and-exchange ordering");
         }
-        auto *result = ir.CreateAtomicCmpXchg(ptr, old, next, optionalAlignment(alignment), success, failure, scope(singleThread));
+        auto *result = ir.CreateAtomicCmpXchg(ptr, old, next, optionalAlignment(alignment), success, failure,
+                                            scope(ir.getContext(), utf8(env, scopeName)));
         result->setWeak(weak);
         return rememberValue(result);
     });
 }
 } // namespace
+
+void checkBuilderInsertion(llvm::IRBuilder<> &ir, bool terminator) {
+    checkPosition(ir, terminator ? Position::Terminator : Position::Normal);
+}
+
+void checkBuilderOperand(llvm::IRBuilder<> &ir, const llvm::Value &operand) {
+    auto *block = ir.GetInsertBlock();
+    if (!block) throw std::logic_error("LLVM builder does not have an insertion block");
+    requireCompatibleOperand(*block, operand);
+}
+
+llvm::FunctionType *checkCallSignature(llvm::IRBuilder<> &ir, jlong typeId,
+                                       llvm::Value *callee, llvm::ArrayRef<llvm::Value *> args) {
+    return callSignature(ir, typeId, callee, args);
+}
 
 bool registerBuilder(JNIEnv *env) {
     const JNINativeMethod methods[] = {
@@ -708,23 +979,39 @@ bool registerBuilder(JNIEnv *env) {
         IR_JNI_METHOD("setInsertPoint", "(JJZ)V", setInsertPoint),
         IR_JNI_METHOD("clearInsertionPoint", "(J)V", clearInsertionPoint),
         IR_JNI_METHOD("getInsertBlock", "(J)J", getInsertBlock),
+        IR_JNI_METHOD("saveInsertionPoint", "(J)[J", saveInsertionPoint),
+        IR_JNI_METHOD("position", "(JJI)V", positionBuilder),
+        IR_JNI_METHOD("setFastMathFlags", "(JI)V", setFastMathFlags),
+        IR_JNI_METHOD("getFastMathFlags", "(J)I", getFastMathFlags),
+        IR_JNI_METHOD("getInstructionFastMathFlags", "(J)I", getInstructionFastMathFlags),
+        IR_JNI_METHOD("setInstructionFastMathFlags", "(JI)V", setInstructionFastMathFlags),
+        IR_JNI_METHOD("getGEPFlags", "(J)I", getGEPFlags),
+        IR_JNI_METHOD("setGEPFlags", "(JI)V", setGEPFlags),
+        IR_JNI_METHOD("setSameSign", "(JZ)V", setSameSign),
+        IR_JNI_METHOD("setDisjoint", "(JZ)V", setDisjoint),
+        IR_JNI_METHOD("setConstrainedFP", "(JZII)V", setConstrainedFP),
+        IR_JNI_METHOD("setConstrainedFPFunctionAttr", "(J)V", setConstrainedFPFunctionAttr),
         IR_JNI_METHOD("insert", "(JJ)V", insert),
         IR_JNI_METHOD("binary", "(JIJJLjava/lang/String;I)J", binary),
         IR_JNI_METHOD("unary", "(JIJLjava/lang/String;I)J", unary),
-        IR_JNI_METHOD("compare", "(JZIJJLjava/lang/String;)J", compare),
-        IR_JNI_METHOD("cast", "(JIJJLjava/lang/String;)J", castValue),
+        IR_JNI_METHOD("compare", "(JZIJJLjava/lang/String;Z)J", compare),
+        IR_JNI_METHOD("cast", "(JIJJLjava/lang/String;I)J", castValue),
         IR_JNI_METHOD("select", "(JJJJLjava/lang/String;)J", selectValue),
         IR_JNI_METHOD("alloca", "(JJJILjava/lang/String;)J", allocaValue),
-        IR_JNI_METHOD("load", "(JJJZILjava/lang/String;)J", loadValue),
-        IR_JNI_METHOD("store", "(JJJZI)J", storeValue),
-        IR_JNI_METHOD("gep", "(JJJ[JZLjava/lang/String;)J", gepValue),
-        IR_JNI_METHOD("setMemoryOrdering", "(JIZ)V", setMemoryOrdering),
+        IR_JNI_METHOD("load", "(JJJZILjava/lang/String;ILjava/lang/String;)J", loadValue),
+        IR_JNI_METHOD("store", "(JJJZIILjava/lang/String;)J", storeValue),
+        IR_JNI_METHOD("gep", "(JJJ[JILjava/lang/String;)J", gepValue),
+        IR_JNI_METHOD("setMemoryOrdering", "(JILjava/lang/String;)V", setMemoryOrdering),
+        IR_JNI_METHOD("setAtomicVolatile", "(JZ)V", setAtomicVolatile),
         IR_JNI_METHOD("phi", "(JJILjava/lang/String;)J", phiValue),
         IR_JNI_METHOD("addIncoming", "(J[J[J)V", addIncoming),
         IR_JNI_METHOD("switchInst", "(JJJI)J", createSwitch),
         IR_JNI_METHOD("addCase", "(JJJ)V", addCase),
         IR_JNI_METHOD("branch", "(JJJJ)J", branch),
         IR_JNI_METHOD("ret", "(JJ)J", retValue),
+        IR_JNI_METHOD("aggregateRet", "(J[J)J", aggregateRet),
+        IR_JNI_METHOD("globalString", "(JJ[BLjava/lang/String;IZ)J", globalString),
+        IR_JNI_METHOD("intCast", "(JJJZLjava/lang/String;)J", intCast),
         IR_JNI_METHOD("unreachable", "(J)J", unreachable),
         IR_JNI_METHOD("call", "(JJJ[JLjava/lang/String;)J", callValue),
         IR_JNI_METHOD("invoke", "(JJJ[JJJLjava/lang/String;)J", invokeValue),
@@ -736,9 +1023,9 @@ bool registerBuilder(JNIEnv *env) {
         IR_JNI_METHOD("element", "(JJJJLjava/lang/String;)J", elementValue),
         IR_JNI_METHOD("shuffle", "(JJJ[ILjava/lang/String;)J", shuffleValue),
         IR_JNI_METHOD("aggregate", "(JJJ[ILjava/lang/String;)J", aggregateValue),
-        IR_JNI_METHOD("fence", "(JIZ)J", fence),
-        IR_JNI_METHOD("atomicRmw", "(JIJJIIZ)J", atomicRmw),
-        IR_JNI_METHOD("atomicCmpXchg", "(JJJJIIIZZ)J", atomicCmpXchg)
+        IR_JNI_METHOD("fence", "(JILjava/lang/String;)J", fence),
+        IR_JNI_METHOD("atomicRmw", "(JIJJIILjava/lang/String;)J", atomicRmw),
+        IR_JNI_METHOD("atomicCmpXchg", "(JJJJIIILjava/lang/String;Z)J", atomicCmpXchg)
     };
     return registerMethods(env, "gd/script/justclang/llvm/BuilderNative", methods, std::size(methods));
 }

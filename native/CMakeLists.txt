@@ -18,7 +18,8 @@ endif()
 find_package(JNI REQUIRED COMPONENTS JVM)
 find_package(Threads REQUIRED)
 add_library(gdcc_jni_probe SHARED
-  bridge.cpp ir_core.cpp ir_constants.cpp ir_metadata.cpp ir_builder.cpp ir_passes.cpp)
+  bridge.cpp ir_core.cpp ir_constants.cpp ir_metadata.cpp ir_builder.cpp ir_passes.cpp
+  ir_abi.cpp ir_symbols.cpp ir_cfg.cpp ir_intrinsics.cpp ir_debug.cpp)
 add_dependencies(gdcc_jni_probe clang-tablegen-targets intrinsics_gen)
 target_include_directories(gdcc_jni_probe SYSTEM PRIVATE
   "${LLVM_MAIN_SRC_DIR}/include"
@@ -53,7 +54,7 @@ llvm_map_components_to_libnames(GDCC_TARGET_LIBS
   AArch64CodeGen AArch64AsmParser AArch64Desc AArch64Info)
 target_link_libraries(gdcc_jni_probe PRIVATE
   clangDriver clangFrontend clangCodeGen lldELF lldCOFF lldMinGW lldMachO lldCommon
-  LLVMCore LLVMAnalysis LLVMIRReader LLVMBitWriter LLVMLinker LLVMPasses LLVMObject
+  LLVMCore LLVMAnalysis LLVMIRReader LLVMBitWriter LLVMLinker LLVMPasses LLVMObject LLVMTransformUtils
   ${GDCC_TARGET_LIBS} Threads::Threads)
 
 set(GDCC_MAP "${LLVM_BINARY_DIR}/jni-link.map")

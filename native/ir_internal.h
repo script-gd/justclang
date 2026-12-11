@@ -27,6 +27,10 @@ bool registerCore(JNIEnv *);
 bool registerBuilder(JNIEnv *);
 bool registerPasses(JNIEnv *);
 void eraseMetadata(llvm::LLVMContext &);
+void eraseDebugBuilder(llvm::Module &) noexcept;
+jint debugMetadataKind(const llvm::Metadata &);
+jlong rememberMetadata(llvm::LLVMContext &, llvm::Metadata *);
+llvm::Metadata &metadataForContext(llvm::LLVMContext &, jlong);
 bool registerMethods(JNIEnv *, const char *, const JNINativeMethod *, std::size_t);
 void throwJava(JNIEnv *, const char *className, const char *message) noexcept;
 
@@ -68,6 +72,7 @@ jlongArray toJavaLongArray(JNIEnv *, const std::vector<jlong> &);
 
 llvm::LLVMContext &context(jlong);
 llvm::Module &module(jlong);
+jlong registeredModuleId(const llvm::Module &);
 llvm::Type &type(jlong);
 llvm::Value &value(jlong);
 jlong rememberModule(std::unique_ptr<llvm::Module>);
@@ -93,7 +98,13 @@ TypeKind &asType(jlong id) {
 }
 
 void requireCompatibleOperand(const llvm::Value &consumer, const llvm::Value &operand);
+void requireConstantInModule(const llvm::Constant &, const llvm::Module &);
 llvm::IRBuilder<> &builder(jlong);
+llvm::IRBuilder<> &builderState(jlong);
+void checkBuilderInsertion(llvm::IRBuilder<> &, bool terminator = false);
+void checkBuilderOperand(llvm::IRBuilder<> &, const llvm::Value &);
+llvm::FunctionType *checkCallSignature(llvm::IRBuilder<> &, jlong, llvm::Value *, llvm::ArrayRef<llvm::Value *>);
+std::vector<llvm::OperandBundleDef> decodeOperandBundles(JNIEnv *, llvm::IRBuilder<> &, jobjectArray, jobjectArray);
 llvm::LLVMContext &builderContext(jlong);
 llvm::BasicBlock *builderInsertBlock(jlong);
 jlong rememberBuilder(std::unique_ptr<llvm::IRBuilder<>>);

@@ -4,9 +4,6 @@ import java.util.List;
 import java.util.Objects;
 
 public final class Function extends GlobalObject {
-    private static final int FUNCTION_ATTRIBUTE = -1;
-    private static final int RETURN_ATTRIBUTE = 0;
-
     Function(LLVMContext context, long handle) {
         super(context, handle);
     }
@@ -49,50 +46,80 @@ public final class Function extends GlobalObject {
         return CoreNative.functionDeclaration(handle());
     }
 
+    public CallingConvention getCallingConv() {
+        return new CallingConvention(getCallingConvId());
+    }
+
+    public int getCallingConvId() {
+        return AbiNative.getCallingConv(handle());
+    }
+
+    public void setCallingConv(CallingConvention convention) {
+        setCallingConv(Objects.requireNonNull(convention, "convention").id());
+    }
+
+    public void setCallingConv(int convention) {
+        AbiNative.setCallingConv(handle(), convention);
+    }
+
     public void addFnAttr(Attribute attribute) {
-        Attribute.add(this, FUNCTION_ATTRIBUTE, attribute);
+        Attribute.add(this, Attribute.FUNCTION_INDEX, attribute);
     }
 
     public Attribute getFnAttr(String name) {
-        return Attribute.get(this, FUNCTION_ATTRIBUTE, name);
+        return Attribute.get(this, Attribute.FUNCTION_INDEX, name);
     }
 
     public void removeFnAttr(String name) {
-        Attribute.remove(this, FUNCTION_ATTRIBUTE, name);
+        Attribute.remove(this, Attribute.FUNCTION_INDEX, name);
     }
 
     public void addRetAttr(Attribute attribute) {
-        Attribute.add(this, RETURN_ATTRIBUTE, attribute);
+        Attribute.add(this, Attribute.RETURN_INDEX, attribute);
     }
 
     public Attribute getRetAttr(String name) {
-        return Attribute.get(this, RETURN_ATTRIBUTE, name);
+        return Attribute.get(this, Attribute.RETURN_INDEX, name);
     }
 
     public void removeRetAttr(String name) {
-        Attribute.remove(this, RETURN_ATTRIBUTE, name);
+        Attribute.remove(this, Attribute.RETURN_INDEX, name);
     }
 
     public void addParamAttr(int parameter, Attribute attribute) {
-        Attribute.add(this, attributeIndex(parameter), attribute);
+        Attribute.add(this, Attribute.parameterIndex(parameter), attribute);
     }
 
     public Attribute getParamAttr(int parameter, String name) {
-        return Attribute.get(this, attributeIndex(parameter), name);
+        return Attribute.get(this, Attribute.parameterIndex(parameter), name);
     }
 
     public void removeParamAttr(int parameter, String name) {
-        Attribute.remove(this, attributeIndex(parameter), name);
+        Attribute.remove(this, Attribute.parameterIndex(parameter), name);
     }
 
     public void setPersonalityFunction(Constant value) {
         BuilderNative.setPersonalityFunction(handle(), value == null ? 0 : context().check(value));
     }
 
-    private static int attributeIndex(int parameter) {
-        if (parameter < 0 || parameter == Integer.MAX_VALUE) {
-            throw new IndexOutOfBoundsException(parameter);
+    public DISubprogram getSubprogram() {
+        return (DISubprogram) Metadata.wrap(context(), DebugNative.getSubprogram(handle()));
+    }
+
+    public void setSubprogram(DISubprogram subprogram) {
+        if (subprogram != null) {
+            context().requireContext(subprogram.getContext());
         }
-        return parameter + 1;
+        DebugNative.setSubprogram(handle(), subprogram == null ? 0 : subprogram.handle());
+    }
+
+    /** Returns the garbage-collection strategy, or null when one is unspecified. */
+    public String getGC() {
+        return Intrinsic.getGC(this);
+    }
+
+    /** Selects a garbage-collection strategy. Pass null to clear it. */
+    public void setGC(String strategy) {
+        Intrinsic.setGC(this, strategy);
     }
 }

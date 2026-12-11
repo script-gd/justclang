@@ -37,6 +37,29 @@ public final class BasicBlock extends Value {
         return (Instruction) Value.wrap(context(), CoreNative.blockTerminator(handle()));
     }
 
+    /** Returns the blocks that reach this one, with one entry per CFG edge. */
+    public List<BasicBlock> predecessors() {
+        return context().values(CfgNative.predecessors(handle()), BasicBlock.class);
+    }
+
+    /** Returns this block's successors in terminator order. */
+    public List<BasicBlock> successors() {
+        return context().values(CfgNative.successors(handle()), BasicBlock.class);
+    }
+
+    /**
+     * Splits a terminated block before an instruction. LLVM updates the
+     * incoming blocks of successor PHI nodes.
+     */
+    public BasicBlock splitBasicBlock(Instruction before, String name) {
+        return (BasicBlock) Value.wrap(context(),
+                CfgNative.splitBasicBlock(handle(), context().check(before), LLVMContext.name(name)));
+    }
+
+    public BasicBlock splitBasicBlock(Instruction before) {
+        return splitBasicBlock(before, "");
+    }
+
     public void insertInto(Function parent) {
         insertInto(parent, null);
     }

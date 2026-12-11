@@ -16,6 +16,11 @@ public final class StructType extends Type {
         return new StructType(context, CoreNative.namedStruct(context.handle(), LLVMContext.name(name)));
     }
 
+    /** Returns the context's identified structure with the given name, or null. */
+    public static StructType getTypeByName(LLVMContext context, String name) {
+        return (StructType) Type.wrap(context, SymbolsNative.structByName(context.handle(), LLVMContext.name(name)));
+    }
+
     public String getName() {
         return CoreNative.structName(handle());
     }

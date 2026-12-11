@@ -56,6 +56,7 @@ final class IrNativeSmoke {
         testMetadataAndAttributes(clang, work);
         testModuleLinking(clang, work);
         IrBuilderSmoke.run(clang);
+        IrExtendedSmoke.run(clang, work);
         System.out.println("JustClang LLVM Java object model, lifecycle and optimization OK");
     }
 

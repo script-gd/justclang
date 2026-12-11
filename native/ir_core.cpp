@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 #include "ir_internal.h"
+
+#include <llvm/IR/GlobalAlias.h>
+#include <llvm/IR/GlobalIFunc.h>
+#include <llvm/IR/InlineAsm.h>
 #include <llvm/ADT/APFloat.h>
 #include <llvm/ADT/APInt.h>
 #include <llvm/ADT/SmallPtrSet.h>
@@ -233,9 +237,10 @@ void closeContext(jlong id) {
     }
     dropDetachedReferences(belongs);
     for (auto it = handles.modules.begin(); it != handles.modules.end();) {
-        if (belongs(it->second))
+        if (belongs(it->second)) {
+            eraseDebugBuilder(*it->second.module);
             it = handles.modules.erase(it);
-        else
+        } else
             ++it;
     }
     eraseDetached(belongs);
@@ -324,6 +329,7 @@ jint kindOfType(Type &type) {
     case Type::ArrayTyID: return 15;
     case Type::FixedVectorTyID: return 16;
     case Type::ScalableVectorTyID: return 17;
+    case Type::TargetExtTyID: return 19;
     default: return 18;
     }
 }
@@ -353,6 +359,20 @@ jint kindOfValue(Value &value) {
     if (llvm::isa<llvm::FenceInst>(value)) return 25;
     if (llvm::isa<llvm::InvokeInst>(value)) return 26;
     if (llvm::isa<llvm::LandingPadInst>(value)) return 27;
+    if (llvm::isa<llvm::InlineAsm>(value)) return 28;
+    if (llvm::isa<llvm::GlobalAlias>(value)) return 29;
+    if (llvm::isa<llvm::GlobalIFunc>(value)) return 30;
+    if (llvm::isa<llvm::ConstantExpr>(value)) return 31;
+    if (llvm::isa<llvm::BlockAddress>(value)) return 32;
+    if (llvm::isa<llvm::IndirectBrInst>(value)) return 33;
+    if (llvm::isa<llvm::CallBrInst>(value)) return 34;
+    if (llvm::isa<llvm::VAArgInst>(value)) return 35;
+    if (llvm::isa<llvm::CatchSwitchInst>(value)) return 36;
+    if (llvm::isa<llvm::CatchPadInst>(value)) return 37;
+    if (llvm::isa<llvm::CleanupPadInst>(value)) return 38;
+    if (llvm::isa<llvm::CatchReturnInst>(value)) return 39;
+    if (llvm::isa<llvm::CleanupReturnInst>(value)) return 40;
+    if (llvm::isa<llvm::MetadataAsValue>(value)) return 41;
     if (llvm::isa<Instruction>(value)) return 9;
     if (llvm::isa<llvm::Constant>(value)) return 2;
     if (llvm::isa<llvm::User>(value)) return 1;
@@ -1020,6 +1040,11 @@ jlongArray toJavaLongArray(JNIEnv *env, const std::vector<jlong> &ids) {
 
 LLVMContext &context(jlong id) { return *lookup(handles.contexts, id, "context"); }
 Module &module(jlong id) { return *lookup(handles.modules, id, "module").module; }
+jlong registeredModuleId(const Module &target) {
+    for (const auto &[id, entry] : handles.modules)
+        if (entry.module.get() == &target) return id;
+    throw std::logic_error("LLVM module is not registered");
+}
 Type &type(jlong id) { return *lookup(handles.types, id, "type").type; }
 
 Value &value(jlong id) {
@@ -1044,6 +1069,7 @@ void eraseModule(jlong id) {
         return;
     auto *target = found->second.module.get();
     auto &owner = target->getContext();
+    eraseDebugBuilder(*target);
     auto belongs = [target](const DetachedEntry &entry) { return entry.originalModule == target; };
     dropDetachedReferences(belongs);
     handles.modules.erase(found);
@@ -1114,6 +1140,15 @@ void requireCompatibleOperand(const Value &consumer, const Value &operand) {
             checkConstantModule(*constant, *consumerModule);
 }
 
+void requireConstantInModule(const llvm::Constant &constant, const Module &target) {
+    checkSameContext(target.getContext(), constant.getContext());
+    checkConstantModule(constant, target);
+}
+
+llvm::IRBuilder<> &builderState(jlong id) {
+    return *lookup(handles.builders, id, "builder").builder;
+}
+
 llvm::IRBuilder<> &builder(jlong id) {
     auto &entry = lookup(handles.builders, id, "builder");
     auto *block = llvm::dyn_cast_or_null<BasicBlock>(static_cast<Value *>(entry.block));
@@ -1125,7 +1160,9 @@ llvm::IRBuilder<> &builder(jlong id) {
         auto *before = llvm::dyn_cast_or_null<Instruction>(static_cast<Value *>(entry.before));
         if (!before || before->getParent() != block)
             throw std::logic_error("LLVM builder insertion instruction has been detached or erased");
+        auto debug = entry.builder->getCurrentDebugLocation();
         entry.builder->SetInsertPoint(before);
+        entry.builder->SetCurrentDebugLocation(debug);
     }
     return *entry.builder;
 }

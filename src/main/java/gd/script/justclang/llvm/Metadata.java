@@ -21,11 +21,13 @@ public class Metadata {
 
     static Metadata wrap(LLVMContext context, long handle) {
         if (handle == 0) return null;
-        return switch (MetaNative.kind(handle)) {
+        int kind = MetaNative.kind(handle);
+        return switch (kind) {
             case 1 -> new MDString(context, handle);
             case 2 -> new MDNode(context, handle);
             case 3 -> new ValueAsMetadata(context, handle);
-            default -> new Metadata(context, handle);
+            case 0 -> new Metadata(context, handle);
+            default -> DINode.wrapDebug(context, handle, kind);
         };
     }
 }

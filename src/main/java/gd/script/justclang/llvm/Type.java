@@ -7,7 +7,7 @@ public class Type {
     public enum Kind {
         VOID, HALF, BFLOAT, FLOAT, DOUBLE, X86_FP80, FP128, PPC_FP128,
         LABEL, METADATA, TOKEN, INTEGER, POINTER, FUNCTION, STRUCT, ARRAY,
-        FIXED_VECTOR, SCALABLE_VECTOR, OTHER
+        FIXED_VECTOR, SCALABLE_VECTOR, OTHER, TARGET_EXT
     }
 
     private static final Kind[] KINDS = Kind.values();
@@ -30,6 +30,7 @@ public class Type {
             case STRUCT -> new StructType(context, handle);
             case ARRAY -> new ArrayType(context, handle);
             case FIXED_VECTOR, SCALABLE_VECTOR -> new VectorType(context, handle);
+            case TARGET_EXT -> new TargetExtType(context, handle);
             default -> new Type(context, handle);
         };
     }

@@ -7,6 +7,10 @@ public final class StoreInst extends Instruction {
     }
 
     public void setAtomic(AtomicOrdering ordering, SyncScope scope) {
-        BuilderNative.setMemoryOrdering(handle(), ordering.ordinal(), IRBuilder.singleThread(scope));
+        setAtomic(ordering, scope.nativeName());
+    }
+
+    public void setAtomic(AtomicOrdering ordering, String scope) {
+        BuilderNative.setMemoryOrdering(handle(), ordering.ordinal(), LLVMContext.name(scope));
     }
 }

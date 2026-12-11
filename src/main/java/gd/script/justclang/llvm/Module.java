@@ -143,4 +143,113 @@ public final class Module implements AutoCloseable {
         }
         return id;
     }
+
+    /** Returns a snapshot of the target data layout for ABI queries. */
+    public DataLayout dataLayout() {
+        return new DataLayout(getDataLayout());
+    }
+
+    public void setDataLayout(String specification) {
+        SymbolsNative.setModuleText(handle(), 5, LLVMContext.name(specification));
+    }
+
+    public void setDataLayout(DataLayout layout) {
+        setDataLayout(Objects.requireNonNull(layout, "layout").getStringRepresentation());
+    }
+
+    public void setTargetTriple(String triple) {
+        SymbolsNative.setModuleText(handle(), 4, LLVMContext.name(triple));
+    }
+
+    public void setModuleIdentifier(String name) {
+        SymbolsNative.setModuleText(handle(), 3, LLVMContext.name(name));
+    }
+
+    public String getSourceFileName() {
+        return SymbolsNative.moduleText(handle(), 0);
+    }
+
+    public void setSourceFileName(String name) {
+        SymbolsNative.setModuleText(handle(), 0, LLVMContext.name(name));
+    }
+
+    public String getModuleInlineAsm() {
+        return SymbolsNative.moduleText(handle(), 1);
+    }
+
+    public void setModuleInlineAsm(String assembly) {
+        SymbolsNative.setModuleText(handle(), 1, LLVMContext.name(assembly));
+    }
+
+    public void appendModuleInlineAsm(String assembly) {
+        SymbolsNative.setModuleText(handle(), 2, LLVMContext.name(assembly));
+    }
+
+    /** Returns the named function, global, alias or ifunc, or null. */
+    public GlobalValue getNamedValue(String name) {
+        return (GlobalValue) Value.wrap(context, SymbolsNative.namedValue(handle(), LLVMContext.name(name)));
+    }
+
+    /** Returns or declares a function with the requested signature. */
+    public FunctionCallee getOrInsertFunction(String name, FunctionType type) {
+        long id = SymbolsNative.getOrInsertFunction(handle(), LLVMContext.name(name), context.check(type));
+        return new FunctionCallee(type, Value.wrap(context, id));
+    }
+
+    public List<GlobalAlias> aliases() {
+        return context.values(SymbolsNative.moduleSymbols(handle(), false), GlobalAlias.class);
+    }
+
+    public List<GlobalIFunc> ifuncs() {
+        return context.values(SymbolsNative.moduleSymbols(handle(), true), GlobalIFunc.class);
+    }
+
+    /** Returns an existing COMDAT group, or null. */
+    public Comdat getComdat(String name) {
+        long id = handle();
+        String key = LLVMContext.name(name);
+        return SymbolsNative.moduleComdat(id, key, false) ? new Comdat(context, id, key) : null;
+    }
+
+    public Comdat getOrInsertComdat(String name) {
+        long id = handle();
+        String key = LLVMContext.name(name);
+        SymbolsNative.moduleComdat(id, key, true);
+        return new Comdat(context, id, key);
+    }
+
+    public void addModuleFlag(ModuleFlagBehavior behavior, String name, int value) {
+        SymbolsNative.setModuleFlag(handle(), Objects.requireNonNull(behavior, "behavior").id(),
+                LLVMContext.name(name), 0, value, false);
+    }
+
+    public void addModuleFlag(ModuleFlagBehavior behavior, String name, Metadata value) {
+        context.requireContext(Objects.requireNonNull(value, "value").getContext());
+        SymbolsNative.setModuleFlag(handle(), Objects.requireNonNull(behavior, "behavior").id(),
+                LLVMContext.name(name), value.handle(), 0, false);
+    }
+
+    public void setModuleFlag(ModuleFlagBehavior behavior, String name, int value) {
+        SymbolsNative.setModuleFlag(handle(), Objects.requireNonNull(behavior, "behavior").id(),
+                LLVMContext.name(name), 0, value, true);
+    }
+
+    public void setModuleFlag(ModuleFlagBehavior behavior, String name, Metadata value) {
+        context.requireContext(Objects.requireNonNull(value, "value").getContext());
+        SymbolsNative.setModuleFlag(handle(), Objects.requireNonNull(behavior, "behavior").id(),
+                LLVMContext.name(name), value.handle(), 0, true);
+    }
+
+    /** Returns a module flag's metadata value, or null. */
+    public Metadata getModuleFlag(String name) {
+        return Metadata.wrap(context, SymbolsNative.moduleFlag(handle(), LLVMContext.name(name)));
+    }
+
+    public Function getOrInsertIntrinsicDeclaration(String intrinsic, List<? extends Type> overloadTypes) {
+        return Intrinsic.getOrInsertDeclaration(this, intrinsic, overloadTypes);
+    }
+
+    public Function getOrInsertIntrinsicDeclaration(String intrinsic) {
+        return Intrinsic.getOrInsertDeclaration(this, intrinsic);
+    }
 }
