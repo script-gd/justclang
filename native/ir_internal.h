@@ -15,10 +15,20 @@
 #include <type_traits>
 #include <vector>
 
+namespace llvm {
+template <typename IRUnitT, typename... ExtraArgTs>
+class AnalysisManager;
+}
+
 namespace justclang::ir {
 
-// The runtime in bridge.cpp serializes LLVM calls and owns fatal recovery.
+// A pipeline keeps exclusive access across both native stages and Java calls.
+// Only the native stages and individual IR operations install fatal recovery.
 void runIrGuarded(const std::function<void()> &operation);
+void runIrPipeline(const std::function<void()> &operation);
+void runIrPassCallback(const std::function<void()> &callback);
+bool passPipelineUses(const llvm::Module &) noexcept;
+bool passPipelineUses(const llvm::LLVMContext &) noexcept;
 void initializeTargetsOnce();
 bool readJavaUtf8(JNIEnv *, jstring, std::string &);
 jstring newJavaUtf8(JNIEnv *, const std::string &);
@@ -26,6 +36,11 @@ jstring newJavaUtf8(JNIEnv *, const std::string &);
 bool registerCore(JNIEnv *);
 bool registerBuilder(JNIEnv *);
 bool registerPasses(JNIEnv *);
+// Keep the LLVM analysis lifetime tied to the synchronous Java callback.
+void withFunctionAnalyses(llvm::Function &, llvm::AnalysisManager<llvm::Function> &,
+                          const std::function<void(jlong)> &);
+void withFunctionAnalyses(llvm::Module &, llvm::AnalysisManager<llvm::Function> &,
+                          const std::function<void(jlong)> &);
 void eraseMetadata(llvm::LLVMContext &);
 void eraseDebugBuilder(llvm::Module &) noexcept;
 jint debugMetadataKind(const llvm::Metadata &);
@@ -35,15 +50,17 @@ bool registerMethods(JNIEnv *, const char *, const JNINativeMethod *, std::size_
 void throwJava(JNIEnv *, const char *className, const char *message) noexcept;
 
 template <typename Operation>
-auto guarded(JNIEnv *env, Operation &&operation) -> std::invoke_result_t<Operation> {
+auto guarded(JNIEnv *env, Operation &&operation,
+             void (*run)(const std::function<void()> &) = runIrGuarded)
+    -> std::invoke_result_t<Operation> {
     using Result = std::invoke_result_t<Operation>;
     try {
         if constexpr (std::is_void_v<Result>) {
-            runIrGuarded(operation);
+            run(operation);
             return;
         } else {
             Result result{};
-            runIrGuarded([&] { result = operation(); });
+            run([&] { result = operation(); });
             return result;
         }
     } catch (const std::bad_alloc &error) {

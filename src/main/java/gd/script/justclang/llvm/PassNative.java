@@ -14,11 +14,15 @@ final class PassNative {
     static native void configureModule(long module, String triple);
     static native String moduleTriple(long module);
     static native String moduleDataLayout(long module);
-    static native void runModule(long module, int level, String[] pipelines);
-    static native void runFunction(long function, long expectedModule, int level, String[] pipelines);
+    static native void runModule(long module, Pipeline pipeline);
+    static native void runFunction(long function, long expectedModule, Pipeline pipeline);
     static native long linkCopies(long destination, long source);
-    static native boolean dominates(long function, long first, long second);
-    static native long immediateDominator(long function, long block);
-    static native int loopDepth(long function, long block);
-    static native long loopHeader(long function, long block);
+
+    // A step is LLVM pipeline text, a Java callback, or a function adaptor's pipeline.
+    record Pipeline(int level, Object[] steps) {}
+
+    @FunctionalInterface
+    interface Callback {
+        int invoke(long unit, long analysisScope);
+    }
 }

@@ -35,6 +35,7 @@
 #include <llvm/TargetParser/Host.h>
 #include <algorithm>
 #include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <cstring>
 #include <exception>
@@ -44,6 +45,7 @@
 #include <mutex>
 #include <optional>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <utility>
@@ -72,11 +74,54 @@ bool registerSymbols(JNIEnv *);
 bool registerCfg(JNIEnv *);
 bool registerIntrinsics(JNIEnv *);
 bool registerDebug(JNIEnv *);
+bool registerAnalysis(JNIEnv *);
+bool registerTransforms(JNIEnv *);
+bool registerCfgTransforms(JNIEnv *);
 }
 
 namespace {
 struct Result { int code = 1; bool canRunAgain = true; std::string diagnostics; };
-std::mutex gate;
+
+class PassCallbackInProgress : public std::logic_error {
+public:
+    PassCallbackInProgress()
+        : std::logic_error("LLVM calls during a Java pass callback must use its calling thread") {}
+};
+
+class CompilerGate {
+    std::mutex mutex;
+    std::condition_variable changed;
+    bool owned = false;
+    bool callbackActive = false;
+
+public:
+    void lock() {
+        std::unique_lock<std::mutex> lock(mutex);
+        changed.wait(lock, [&] { return !owned || callbackActive; });
+        if (callbackActive) throw PassCallbackInProgress();
+        owned = true;
+    }
+
+    void unlock() {
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            owned = false;
+        }
+        changed.notify_one();
+    }
+
+    void setCallbackActive(bool active) {
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            callbackActive = active;
+        }
+        // Waiting workers must fail promptly even if they entered during a native stage.
+        if (active) changed.notify_all();
+    }
+};
+
+CompilerGate gate;
+thread_local bool pipelineOwnsGate = false;
 std::once_flag initTargets;
 std::atomic<bool> poisoned{false};
 const lld::DriverDef drivers[] = {
@@ -536,7 +581,14 @@ jobjectArray javaResult(JNIEnv *env, const Result &result) {
 }
 
 Result runSerialized(jint operation, const std::vector<std::string> &args) {
-    std::lock_guard<std::mutex> lock(gate);
+    if (pipelineOwnsGate)
+        return {2, true, "Clang and LLD cannot run from an LLVM pass callback"};
+    std::unique_lock<CompilerGate> lock(gate, std::defer_lock);
+    try {
+        lock.lock();
+    } catch (const PassCallbackInProgress &error) {
+        return {2, true, error.what()};
+    }
     if (poisoned && operation != 4)
         return {-100, false, "JustClang native compiler must be restarted"};
     if (operation == 1 &&
@@ -573,7 +625,8 @@ void runIrGuarded(const std::function<void()> &operation) {
     bool returned;
     int recoveryCode = 0;
     {
-        std::lock_guard<std::mutex> lock(gate);
+        std::unique_lock<CompilerGate> lock(gate, std::defer_lock);
+        if (!pipelineOwnsGate) lock.lock();
         if (poisoned) throw std::logic_error("JustClang native compiler must be restarted");
         RecoveryScope recovery(fatal);
         llvm::CrashRecoveryContext crc;
@@ -589,6 +642,26 @@ void runIrGuarded(const std::function<void()> &operation) {
         throw std::logic_error("LLVM stopped the IR operation with code " + std::to_string(recoveryCode));
     }
     if (exception) std::rethrow_exception(exception);
+}
+
+void runIrPipeline(const std::function<void()> &operation) {
+    if (pipelineOwnsGate)
+        throw std::logic_error("LLVM pass pipelines cannot run from a pass callback");
+    std::lock_guard<CompilerGate> lock(gate);
+    if (poisoned) throw std::logic_error("JustClang native compiler must be restarted");
+    struct GateOwnership {
+        GateOwnership() { pipelineOwnsGate = true; }
+        ~GateOwnership() { pipelineOwnsGate = false; }
+    } ownership;
+    operation();
+}
+
+void runIrPassCallback(const std::function<void()> &callback) {
+    struct CallbackScope {
+        CallbackScope() { gate.setCallbackActive(true); }
+        ~CallbackScope() { gate.setCallbackActive(false); }
+    } scope;
+    callback();
 }
 
 bool readJavaUtf8(JNIEnv *env, jstring input, std::string &result) {
@@ -609,7 +682,8 @@ extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *) {
     return registerCore(env) && registerBuilder(env) && registerPasses(env) &&
            registerMetadata(env) && registerConstants(env) && registerAbi(env) &&
            registerSymbols(env) && registerCfg(env) && registerIntrinsics(env) &&
-           registerDebug(env)
+           registerDebug(env) && registerAnalysis(env) &&
+           registerTransforms(env) && registerCfgTransforms(env)
         ? JNI_VERSION_1_8 : JNI_ERR;
 }
 

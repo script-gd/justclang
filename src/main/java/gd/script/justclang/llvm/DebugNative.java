@@ -5,7 +5,7 @@ final class DebugNative {
 
     static native long openBuilder(long module, long compileUnit);
     static native void finalizeBuilder(long module, long builder);
-    static native void closeBuilder(long module, long builder);
+    static native void closeBuilder(long builder);
     static native void finalizeSubprogram(long module, long builder, long subprogram);
     static native void enableDwarf(long module, long builder, int version);
     static native long createFile(long module, long builder, String filename, String directory);

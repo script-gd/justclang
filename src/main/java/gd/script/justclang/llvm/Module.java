@@ -121,13 +121,13 @@ public final class Module implements AutoCloseable {
     }
 
     @Override
-    public synchronized void close() {
-        if (handle != 0) {
-            long owned = handle;
-            handle = 0;
+    public void close() {
+        long owned = handle;
+        if (owned != 0) {
             if (!context.isClosed()) {
                 CoreNative.moduleDispose(owned);
             }
+            handle = 0;
         }
     }
 

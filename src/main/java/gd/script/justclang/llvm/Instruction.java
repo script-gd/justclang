@@ -16,6 +16,45 @@ public class Instruction extends User {
         return CoreNative.instructionOpcode(handle());
     }
 
+    public boolean mayReadFromMemory() {
+        return TransformNative.mayReadFromMemory(handle());
+    }
+
+    public boolean mayWriteToMemory() {
+        return TransformNative.mayWriteToMemory(handle());
+    }
+
+    public boolean mayHaveSideEffects() {
+        return TransformNative.mayHaveSideEffects(handle());
+    }
+
+    /** Compares the operation and operands using LLVM's instruction equality. */
+    public boolean isIdenticalTo(Instruction other) {
+        return TransformNative.isIdenticalTo(handle(), context().check(other));
+    }
+
+    /** Compares the metadata attachments other than the debug location. */
+    public boolean hasSameMetadata(Instruction other) {
+        return TransformNative.hasSameMetadata(handle(), context().check(other));
+    }
+
+    /**
+     * Moves this ordinary instruction immediately before the anchor in the same function,
+     * carrying adjacent LLVM debug records. The caller must preserve SSA dominance, memory
+     * and control dependencies, and any intrinsic-specific placement rules.
+     */
+    public void moveBefore(Instruction anchor) {
+        TransformNative.moveInstruction(handle(), context().check(anchor), false);
+    }
+
+    /**
+     * Moves this ordinary instruction immediately after the anchor. The move has the same
+     * requirements as {@link #moveBefore(Instruction)}.
+     */
+    public void moveAfter(Instruction anchor) {
+        TransformNative.moveInstruction(handle(), context().check(anchor), true);
+    }
+
     public Set<FastMathFlag> getFastMathFlags() {
         return FastMathFlag.fromMask(BuilderNative.getInstructionFastMathFlags(handle()));
     }

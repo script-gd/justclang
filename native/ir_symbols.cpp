@@ -502,6 +502,8 @@ jstring JNICALL moduleText(JNIEnv *env, jclass, jlong id, jint field) {
 void JNICALL setModuleText(JNIEnv *env, jclass, jlong id, jint field, jstring text) {
     guarded(env, [&] {
         auto &owner = module(id);
+        if ((field == 4 || field == 5) && passPipelineUses(owner))
+            throw std::logic_error("The target of an active LLVM pass pipeline cannot change");
         const auto content = utf8(env, text);
         switch (field) {
         case 0: owner.setSourceFileName(content); break;

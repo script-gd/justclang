@@ -36,6 +36,14 @@ public final class Use {
         return Value.wrap(expected.context(), CfgNative.useValue(expected.handle(), user.handle(), operand));
     }
 
+    LLVMContext context() {
+        return expected.context();
+    }
+
+    long expectedHandle() {
+        return expected.handle();
+    }
+
     /** Changes this operand of an instruction or global variable. The old edge then becomes stale. */
     public void set(Value replacement) {
         CfgNative.replaceUses(expected.handle(), expected.context().check(replacement),

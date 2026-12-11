@@ -56,11 +56,11 @@ public final class DIBuilder implements AutoCloseable {
 
     /** Finalizes pending debug information and releases this builder. */
     @Override
-    public synchronized void close() {
-        if (handle != 0) {
-            long owned = handle;
+    public void close() {
+        long owned = handle;
+        if (owned != 0) {
+            DebugNative.closeBuilder(owned);
             handle = 0;
-            if (!module.isClosed()) DebugNative.closeBuilder(module.handle(), owned);
         }
     }
 

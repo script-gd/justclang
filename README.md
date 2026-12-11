@@ -105,4 +105,47 @@ Use `Intrinsic` to declare overloaded LLVM intrinsics. The builder also provides
 
 Use the typed CFG instructions, `Use`, and `Cloning` to edit existing modules. For debug information, create a `DIBuilder` for the module, attach source locations to the IR builder, and finalize the debug information before running passes or writing bitcode.
 
+## Write an LLVM pass in Java
+
+Implement `FunctionPass` or `ModulePass` and add it alongside native LLVM passes. A module pipeline can also run a function pipeline on each definition.
+
+```java
+FunctionPass simplify = (function, analyses) -> {
+    boolean changed = false;
+    for (var block : function.basicBlocks()) {
+        for (var instruction : block.instructions()) {
+            if (!LocalTransform.wouldInstructionBeTriviallyDead(instruction)) {
+                continue;
+            }
+            var replacement = LocalTransform.simplifyInstruction(instruction);
+            if (replacement != null) {
+                instruction.replaceAllUsesWith(replacement);
+                instruction.eraseFromParent();
+                changed = true;
+            }
+        }
+    }
+    return changed ? PreservedAnalyses.preserveCFGAnalyses() : PreservedAnalyses.all();
+};
+
+var functions = new FunctionPassManager().addPass("mem2reg").addPass(simplify);
+new ModulePassManager().addPass(functions).addPass("globaldce").run(module);
+```
+
+Use the callback's analysis manager for dominance, post-dominance, loops, alias and Mod/Ref queries, and value tracking. Use `CfgTransform` to split edges, merge blocks, and remove unreachable blocks. Call `analyses.invalidate()` before querying an analysis affected by an in-pass change.
+
+Callbacks run synchronously on the pipeline's calling thread. Use the borrowed analyses during the callback and leave valid IR. Start any additional compiler, linker, or pipeline work after the callback pipeline returns. An exception stops the pipeline and propagates to the caller. Earlier edits remain in place.
+
+The `StackScopedCallCSEPass` example takes an external LLVM symbol and an ordered, contiguous caller chain ending at its immediate caller.
+
+```java
+import gd.script.justclang.llvm.passes.StackScopedCallCSEPass;
+import java.util.List;
+
+var calls = new StackScopedCallCSEPass("external_query", List.of("entry", "worker"));
+new ModulePassManager().addPass(calls).addPass("function(instcombine)").run(module);
+```
+
+The external function must return normally with the same result and no observable effects for equal, defined arguments along the given chain. The pass proves the chain from direct uses of each local frame after the first, then replaces an equivalent call's uses with a dominating call's result. A call from a different parent or an escaped frame address prevents that proof. Run this pass while the relevant caller chain is visible in IR. If the external implementation inspects machine stack frames, preserve those frames through subsequent inlining and tail-call lowering.
+
 [Build from source](BUILD.md)
