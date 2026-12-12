@@ -142,7 +142,12 @@ public final class NativeSmoke {
                 """, StandardCharsets.UTF_8);
         Path include = Files.createDirectory(work.resolve("custom headers"));
         Path header = include.resolve("helper.h");
-        Files.writeString(header, "int justclang_helper(void);\n");
+        Files.writeString(header, """
+                #if __clang_major__ != 22 || __clang_minor__ != 1 || __clang_patchlevel__ != 8
+                #error Expected the embedded Clang 22.1.8 toolchain
+                #endif
+                int justclang_helper(void);
+                """);
         var codeGenArgs = new ArrayList<>(List.of("-O1"));
         if (target.family() != Target.Family.WINDOWS) {
             codeGenArgs.add("-fPIC");

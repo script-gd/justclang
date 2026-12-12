@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Source specialization for Clang/LLVM 20.1.8: remove OpenMP/OpenACC roots.
+"""Source specialization for Clang/LLVM 22.1.8: remove OpenMP/OpenACC roots.
 
 Only intended for the pure-C GDCC distribution (no OpenMP, OpenACC, compatible
 OpenMP/ACC PCH, or externally supplied LLVM IR). Clang's ordinary C parser,
@@ -95,8 +95,11 @@ def apply(root: Path, dry_run: bool = False) -> dict:
     AccessSpecifier AS = AS_none;
     return ParseOpenMPDeclarativeDirectiveWithExtDecl(AS, Attrs);
   }
-  case tok::annot_pragma_openacc:
-    return ParseOpenACCDirectiveDecl();""",
+  case tok::annot_pragma_openacc: {
+    AccessSpecifier AS = AS_none;
+    return ParseOpenACCDirectiveDecl(AS, Attrs, DeclSpec::TST_unspecified,
+                                     /*TagDecl=*/nullptr);
+  }""",
             """  case tok::annot_attr_openmp:
   case tok::annot_pragma_openmp:
   case tok::annot_pragma_openacc:
@@ -131,7 +134,9 @@ def apply(root: Path, dry_run: bool = False) -> dict:
     }
 
     if (Tok.is(tok::annot_pragma_openacc)) {
-      ParseOpenACCDirectiveDecl();
+      AccessSpecifier AS = AS_none;
+      ParsedAttributes Attrs(AttrFactory);
+      ParseOpenACCDirectiveDecl(AS, Attrs, TagType, TagDecl);
       continue;
     }
 """,
@@ -154,7 +159,7 @@ def apply(root: Path, dry_run: bool = False) -> dict:
     return ParseOpenMPDeclarativeDirectiveWithExtDecl(
         AS, AccessAttrs, /*Delayed=*/true, TagType, TagDecl);
   case tok::annot_pragma_openacc:
-    return ParseOpenACCDirectiveDecl();""",
+    return ParseOpenACCDirectiveDecl(AS, AccessAttrs, TagType, TagDecl);""",
             """  case tok::annot_attr_openmp:
   case tok::annot_pragma_openmp:
   case tok::annot_pragma_openacc:
@@ -231,8 +236,8 @@ def apply(root: Path, dry_run: bool = False) -> dict:
     p = "clang/lib/CodeGen/CGStmt.cpp"
     s = get(p)
     start = "  case Stmt::OMPMetaDirectiveClass:\n"
-    end = """  case Stmt::OpenACCUpdateConstructClass:
-    EmitOpenACCUpdateConstruct(cast<OpenACCUpdateConstruct>(*S));
+    end = """  case Stmt::OpenACCCacheConstructClass:
+    EmitOpenACCCacheConstruct(cast<OpenACCCacheConstruct>(*S));
     break;
 """
     if s.count(start) != 1 or s.count(end) != 1:
@@ -241,8 +246,8 @@ def apply(root: Path, dry_run: bool = False) -> dict:
     block = s[a:b]
     labels = re.findall(r"^  case Stmt::(?:OMP|OpenACC)\w+Class:$", block, re.M)
     all_labels = re.findall(r"^  case .*:$", block, re.M)
-    if len(labels) != 88 or labels != all_labels:
-        raise ValueError(f"{p}: expected 88 exclusively OpenMP/ACC labels, got {len(labels)}")
+    if len(labels) != 92 or labels != all_labels:
+        raise ValueError(f"{p}: expected 92 exclusively OpenMP/ACC labels, got {len(labels)}")
     set_(p, s[:a] + "\n".join(labels) +
          '\n    CGM.ErrorUnsupported(S, "OpenMP/OpenACC disabled in GDCC");\n    break;\n' + s[b:])
     front[p] += len(labels)
@@ -252,10 +257,17 @@ def apply(root: Path, dry_run: bool = False) -> dict:
     return CGM.EmitOMPDeclareReduction(cast<OMPDeclareReductionDecl>(&D), this);
 
   case Decl::OMPDeclareMapper:
-    return CGM.EmitOMPDeclareMapper(cast<OMPDeclareMapperDecl>(&D), this);""",
+    return CGM.EmitOMPDeclareMapper(cast<OMPDeclareMapperDecl>(&D), this);
+
+  case Decl::OpenACCDeclare:
+    return CGM.EmitOpenACCDeclare(cast<OpenACCDeclareDecl>(&D), this);
+  case Decl::OpenACCRoutine:
+    return CGM.EmitOpenACCRoutine(cast<OpenACCRoutineDecl>(&D), this);""",
             """  case Decl::OMPDeclareReduction:
   case Decl::OMPDeclareMapper:
-    return CGM.ErrorUnsupported(&D, "OpenMP disabled in GDCC");""")
+  case Decl::OpenACCDeclare:
+  case Decl::OpenACCRoutine:
+    return CGM.ErrorUnsupported(&D, "OpenMP/OpenACC disabled in GDCC");""")
     replace(p, """    // Disable emission of the parent function for the OpenMP device codegen.
     CGOpenMPRuntime::DisableAutoDeclareTargetRAII NoDeclTarget(*this);
     (void)GetAddrOfGlobal(GD);""",
@@ -288,6 +300,16 @@ def apply(root: Path, dry_run: bool = False) -> dict:
   case Decl::OMPRequires:
     ErrorUnsupported(D, "OpenMP disabled in GDCC");
     break;""")
+    replace(p, """  case Decl::OpenACCDeclare:
+    EmitOpenACCDeclare(cast<OpenACCDeclareDecl>(D));
+    break;
+  case Decl::OpenACCRoutine:
+    EmitOpenACCRoutine(cast<OpenACCRoutineDecl>(D));
+    break;""",
+            """  case Decl::OpenACCDeclare:
+  case Decl::OpenACCRoutine:
+    ErrorUnsupported(D, "OpenACC disabled in GDCC");
+    break;""")
     replace(p, """  if (OpenMPRuntime)
     OpenMPRuntime->clear();""",
             """  if (getLangOpts().gdccParallelDisabled() && OpenMPRuntime)
@@ -308,8 +330,8 @@ def apply(root: Path, dry_run: bool = False) -> dict:
     # handling is preserved.
     p = "clang/lib/Frontend/CompilerInvocation.cpp"
     s = get(p)
-    start = "  // Check if -fopenmp is specified and set default version to 5.0.\n"
-    end = "  // FIXME: Eliminate this dependency.\n  unsigned Opt = "
+    start = "  // Check if -fopenmp is specified and set default version to 5.1.\n"
+    end = "  if (Arg *A = Args.getLastArg(OPT_ffp_contract)) {\n"
     if s.count(start) != 1 or s.count(end) != 1:
         raise ValueError(f"{p}: parallel option parse anchors changed")
     a, b = s.index(start), s.index(end)
@@ -356,11 +378,11 @@ def apply(root: Path, dry_run: bool = False) -> dict:
     roots = ("""  // Try to perform OpenMP specific optimizations. This is a (quick!) no-op if
   // there are no OpenMP runtime calls present in the module.
   if (Level == OptimizationLevel::O2 || Level == OptimizationLevel::O3)
-    MainCGPipeline.addPass(OpenMPOptCGSCCPass());
+    MainCGPipeline.addPass(OpenMPOptCGSCCPass(Phase));
 """,
              """  // Try to perform OpenMP specific optimizations on the module. This is a
   // (quick!) no-op if there are no OpenMP runtime calls present in the module.
-  MPM.addPass(OpenMPOptPass());
+  MPM.addPass(OpenMPOptPass(Phase));
 """,
              """  // Try to run OpenMP optimizations, quick no-op if no OpenMP metadata present.
   MPM.addPass(OpenMPOptPass(ThinOrFullLTOPhase::FullLTOPostLink));

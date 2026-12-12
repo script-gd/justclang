@@ -1,9 +1,9 @@
-"""Source-level specialization of Clang 20.1.8 for C-only use: ObjC paths.
+"""Source-level specialization of Clang 22.1.8 for C-only use: ObjC paths.
 
 Keep the LangOptions fields and AST, C diagnostics, CF/NS ownership
 annotations, Blocks and Darwin __builtin_available support. Only freeze
 certain language-mode *reads* and disconnect ObjC-only parser/codegen
-dispatch. Apply to an LLVM 20.1.8 source copy, before broad C++/accelerator
+dispatch. Apply to an LLVM 22.1.8 source copy, before broad C++/accelerator
 pruning where possible. Requires the JNI driver's non-C/PCH rejection.
 """
 from __future__ import annotations

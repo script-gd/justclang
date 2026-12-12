@@ -1,6 +1,6 @@
 # JustClang
 
-Compile C, create static archives, and link native libraries and executables in a Java 25 process. JustClang embeds Clang and LLD. Linux, macOS, and Windows are supported on x64 and ARM64, with cross-compilation between all six targets.
+Compile C, create static archives, and link native libraries and executables in a Java 25 process. JustClang embeds LLVM, Clang and LLD 22.1.8. Linux, macOS, and Windows are supported on x64 and ARM64, with cross-compilation between all six targets.
 
 ## Install
 

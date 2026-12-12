@@ -1,4 +1,4 @@
-"""Remove unreachable Clang target allocation/ABI/builtin paths (LLVM 20.1.8).
+"""Remove unreachable Clang target allocation/ABI/builtin paths (LLVM 22.1.8).
 
 Only x86/x86_64 and AArch64-family targets remain allocatable. Preserve their
 full OS and environment dispatch, and shared ARM/NEON semantic/builtin code.
@@ -17,7 +17,7 @@ KEEP_ARCHES = frozenset(("x86", "x86_64", "aarch64", "aarch64_be", "aarch64_32")
 KEEP_BASIC = frozenset(("AArch64", "ARM", "OSTargets", "X86"))
 KEEP_CODEGEN = frozenset(("AArch64", "ARM", "X86"))
 BASIC_SOURCES = """AArch64 AMDGPU ARC ARM AVR BPF CSKY DirectX Hexagon Lanai
-LoongArch M68k MSP430 Mips NVPTX OSTargets PNaCl PPC RISCV SPIR Sparc SystemZ
+LoongArch M68k MSP430 Mips NVPTX OSTargets PPC RISCV SPIR Sparc SystemZ
 TCE VE WebAssembly X86 XCore Xtensa""".split()
 CODEGEN_SOURCES = [s for s in BASIC_SOURCES if s not in ("OSTargets", "Xtensa")]
 
@@ -34,10 +34,11 @@ nvptx64 msp430 riscv32 riscv64 systemz tce tcele x86 x86_64 hexagon lanai r600
 amdgcn sparc sparcv9 xcore arc spir spir64 spirv32 spirv64 spirv dxil ve csky
 bpfeb bpfel loongarch32 loongarch64""".split()
 EMIT_CASES = """arm armeb thumb thumbeb aarch64 aarch64_32 aarch64_be bpfeb
-bpfel x86 x86_64 ppc ppcle ppc64 ppc64le r600 amdgcn systemz nvptx nvptx64
-wasm32 wasm64 hexagon riscv32 riscv64 spirv spirv64 default""".split()
+bpfel dxil x86 x86_64 ppc ppcle ppc64 ppc64le r600 amdgcn systemz nvptx nvptx64
+wasm32 wasm64 hexagon riscv32 riscv64 spirv32 spirv64 spirv default""".split()
 CHECK_CASES = """default arm armeb thumb thumbeb aarch64 aarch64_32 aarch64_be
-bpfeb bpfel hexagon mips mipsel mips64 mips64el spirv systemz x86 x86_64 ppc
+bpfeb bpfel dxil hexagon mips mipsel mips64 mips64el spirv spirv32 spirv64 systemz
+x86 x86_64 ppc
 ppcle ppc64 ppc64le amdgcn riscv32 riscv64 loongarch32 loongarch64 wasm32 wasm64
 nvptx nvptx64""".split()
 
@@ -134,7 +135,7 @@ def apply(root: Path) -> dict:
 namespace CodeGen {
 void computeSPIRKernelABIInfo(CodeGenModule &CGM, CGFunctionInfo &FI);
 }
-}
+} // namespace clang
 
 """
     branch = """  if (CC == llvm::CallingConv::SPIR_KERNEL) {
@@ -204,7 +205,8 @@ void computeSPIRKernelABIInfo(CodeGenModule &CGM, CGFunctionInfo &FI);
     # no supported target can enable #pragma clang riscv intrinsic.
     name = "clang/lib/Sema/SemaLookup.cpp"
     lookup = load(name)
-    rvv = """      if (RISCV().DeclareRVVBuiltins || RISCV().DeclareSiFiveVectorBuiltins) {
+    rvv = """      if (RISCV().DeclareRVVBuiltins || RISCV().DeclareSiFiveVectorBuiltins ||
+          RISCV().DeclareAndesVectorBuiltins) {
         if (!RISCV().IntrinsicManager)
           RISCV().IntrinsicManager = CreateRISCVIntrinsicManager(*this);
 
@@ -244,6 +246,6 @@ void computeSPIRKernelABIInfo(CodeGenModule &CGM, CGFunctionInfo &FI);
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("source", type=Path, help="Root of LLVM 20.1.8 monorepo")
+    parser.add_argument("source", type=Path, help="Root of LLVM 22.1.8 monorepo")
     args = parser.parse_args()
     print(json.dumps(apply(args.source), indent=2))

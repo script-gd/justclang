@@ -2,7 +2,7 @@
 """Build just the patched LLVM Support objects, preserving the installed archives.
 
 Linux-only validation shortcut, not a redistributable LLVM build. The versioned
-apt LLVM/Clang/LLD static archives must be from one LLVM 20.1.8 installation.
+LLVM/Clang/LLD static archives must be from one LLVM 22.1.8 installation.
 Never combine the rebuilt Support archive with the shared libLLVM/clang-cpp:
 LLVM's ELF shared library uses -Bsymbolic-functions, so interposition would not
 reliably redirect calls originating inside libLLVM.
@@ -20,15 +20,14 @@ import subprocess
 import sys
 import tarfile
 
-VERSION = "20.1.8"
+VERSION = "22.1.8"
 BASE_URL = f"https://github.com/llvm/llvm-project/releases/download/llvmorg-{VERSION}"
-# SHA-256 digests from the upstream release asset metadata, pinned independently
-# of the mirror or transport used to download the compressed source files.
-SOURCES = {
-    "llvm": "e1363888216b455184dbb8a74a347bf5612f56a3f982369e1cba6c7e0726cde1",
-    "cmake": "3319203cfd1172bbac50f06fa68e318af84dcb5d65353310c0586354069d6634",
-    "third-party": "9a4e452a8163732d417db067a89190fcda823cb3aa33199e834ac7c028923f4b",
-}
+# LLVM 22 publishes the source as one monorepo archive. The digest is from
+# the upstream release asset metadata.
+SOURCE_ROOT = f"llvm-project-{VERSION}.src"
+SOURCE_ASSET = f"{SOURCE_ROOT}.tar.xz"
+SOURCE_SHA256 = "922f1817a0df7b1489272d18134ee0087a8b068828f87ac63b9861b1a9965888"
+SUPPORT_SOURCE_DIRS = ("llvm", "cmake", "third-party")
 PATCHES = ("0001-explicit-exit-only.patch", "0002-no-process-signal-hooks.patch")
 TU_BY_PATH = {
     "llvm/lib/Support/CrashRecoveryContext.cpp": "CrashRecoveryContext.cpp",
@@ -63,29 +62,39 @@ def sha_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def fetch_source_archive(directory: Path, curl: str = "curl") -> tuple[Path, dict]:
+    archive = directory / SOURCE_ASSET
+    url = f"{BASE_URL}/{SOURCE_ASSET}"
+    invoke([curl, "--fail", "--location", "--retry", "3", "--output", archive, url])
+    actual = sha_file(archive)
+    if actual != SOURCE_SHA256:
+        raise RuntimeError(f"Source hash mismatch for {archive.name}: {actual} != {SOURCE_SHA256}")
+    print(f"Verified {archive.name}: sha256={actual}", flush=True)
+    return archive, {"asset": archive.name, "url": url, "sha256": actual,
+                     "bytes": archive.stat().st_size}
+
+
+def extract_support_sources(archive: Path, destination: Path) -> Path:
+    with tarfile.open(archive, "r:xz") as tar:
+        roots = tuple(f"{SOURCE_ROOT}/{name}" for name in SUPPORT_SOURCE_DIRS)
+        prefixes = tuple(root + "/" for root in roots)
+        members = (item for item in tar if item.name in roots or item.name.startswith(prefixes))
+        tar.extractall(destination, members=members, filter="data")
+    return require_support_source(destination)
+
+
+def require_support_source(destination: Path) -> Path:
+    source = destination / SOURCE_ROOT
+    if not all((source / name).is_dir() for name in SUPPORT_SOURCE_DIRS):
+        raise RuntimeError(f"Unexpected source archive layout: {source}")
+    return source
+
+
 def source_tree(out: Path) -> tuple[Path, list[dict]]:
     downloads = out / "downloads"
     downloads.mkdir()
-    source = out / "source"
-    source.mkdir()
-    source_records = []
-    for name, expected in SOURCES.items():
-        archive = downloads / f"{name}-{VERSION}.src.tar.xz"
-        url = f"{BASE_URL}/{archive.name}"
-        invoke(["curl", "--fail", "--location", "--retry", "3",
-                "--output", archive, url])
-        actual = sha_file(archive)
-        if actual != expected:
-            raise RuntimeError(f"Source hash mismatch for {archive.name}: {actual} != {expected}")
-        print(f"Verified {archive.name}: sha256={actual}", flush=True)
-        with tarfile.open(archive, "r:xz") as tar:
-            tar.extractall(source, filter="data")
-        extracted = source / f"{name}-{VERSION}.src"
-        if not extracted.is_dir():
-            raise RuntimeError(f"Unexpected source layout: {extracted}")
-        extracted.rename(source / name)
-        source_records.append({"asset": archive.name, "url": url, "sha256": actual})
-    return source, source_records
+    archive, record = fetch_source_archive(downloads)
+    return extract_support_sources(archive, out / "source"), [record]
 
 
 def patched_sources(source: Path) -> tuple[list[str], list[dict]]:
@@ -146,7 +155,7 @@ def private_config_header(source: Path, out: Path, installed: Path,
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--llvm-bin", type=Path, default=Path("/usr/lib/llvm-20/bin"))
+    parser.add_argument("--llvm-bin", type=Path, default=Path("/usr/lib/llvm-22/bin"))
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     if sys.platform != "linux":

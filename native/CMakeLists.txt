@@ -2,8 +2,8 @@
 # Adapted from script-gd/probe-env at 0c50d7641fc24b8e030f36ac625aa3115dc84a16.
 # Build JNI inside the version-pinned LLVM source-tree CMake graph.
 # Do not link or glob any installed component archives.
-if(NOT LLVM_VERSION_MAJOR EQUAL 20 OR NOT LLVM_VERSION_MINOR EQUAL 1 OR NOT LLVM_VERSION_PATCH EQUAL 8)
-  message(FATAL_ERROR "Distribution requires the in-tree LLVM 20 build")
+if(NOT LLVM_VERSION_MAJOR EQUAL 22 OR NOT LLVM_VERSION_MINOR EQUAL 1 OR NOT LLVM_VERSION_PATCH EQUAL 8)
+  message(FATAL_ERROR "Distribution requires the in-tree LLVM 22.1.8 build")
 endif()
 if(NOT LLVM_TARGETS_TO_BUILD STREQUAL "X86;AArch64")
   message(FATAL_ERROR "Distribution must build exactly X86 and AArch64")

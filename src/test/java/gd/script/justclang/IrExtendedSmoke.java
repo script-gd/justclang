@@ -147,12 +147,26 @@ final class IrExtendedSmoke {
             var source = builder.createAlloca(i32, "source");
             var destination = builder.createAlloca(i32, "destination");
             var size = ConstantInt.get(i64, 4);
-            builder.createLifetimeStart(source, size);
+            var lifetimeStart = builder.createLifetimeStart(source);
             builder.createStore(count, source);
             builder.createMemCpy(destination, 4, source, 4, size, false);
-            builder.createLifetimeEnd(source, size);
+            var lifetimeEnd = builder.createLifetimeEnd(source);
+            require(lifetimeStart.arguments().equals(List.of(source))
+                            && lifetimeEnd.arguments().equals(List.of(source)),
+                    "lifetime markers refer to the entire allocation");
             var loaded = builder.createLoad(i32, destination);
             var vector = builder.createVectorSplat(4, false, loaded, "splat");
+            var scalable = builder.createVectorSplat(4, true, loaded, "scalable.splat");
+            builder.createVectorSplice(scalable, scalable, 1, "splice.left");
+            builder.createVectorSplice(scalable, scalable, -1, "splice.right");
+            var deinterleave = Intrinsic.getOrInsertDeclaration(module, "llvm.vector.deinterleave3",
+                    List.of(VectorType.get(i32, 6, false)));
+            var pair = VectorType.get(i32, 2, false);
+            require(((StructType) deinterleave.getReturnType()).elements().equals(List.of(pair, pair, pair)),
+                    "intrinsic vector count division by three");
+            expect(IllegalArgumentException.class,
+                    () -> Intrinsic.getOrInsertDeclaration(module, "llvm.vector.deinterleave3",
+                            List.of(vector.getType())));
             var savedStack = builder.createStackSave("stack");
             var storage = builder.createAlloca(vector.getType(), "vector.storage");
             var mask = Constant.getSplat(4, false, ConstantInt.get(Type.getInt1Ty(context), 1));
@@ -179,6 +193,9 @@ final class IrExtendedSmoke {
                 require(text.contains("@llvm.assume"), "assume intrinsic");
                 require(text.contains("@llvm.memcpy"), "memory copy intrinsic");
                 require(text.contains("@llvm.lifetime.start"), "lifetime intrinsic");
+                require(text.contains("@llvm.vector.splice.left.nxv4i32")
+                                && text.contains("@llvm.vector.splice.right.nxv4i32"),
+                        "scalable vector splice directions");
                 require(text.contains("@llvm.vector.reduce.add.v4i32"), "vector reduction");
                 require(text.contains("@llvm.masked.load.v4i32") && text.contains("@llvm.masked.store.v4i32"),
                         "masked memory intrinsics");
@@ -251,6 +268,11 @@ final class IrExtendedSmoke {
             builder.createRet(resolved);
             var ifunc = GlobalIFunc.create(module, resolvedType, 0, Linkage.EXTERNAL, "dispatch", resolver);
             require(ifunc.getResolver().equals(resolver), "ifunc resolver");
+            require(ifunc.getAlignment() == 0, "ifunc has no explicit alignment");
+            expect(IllegalArgumentException.class, () -> ifunc.setAlignment(8));
+            resolved.setAlignment(16);
+            require(resolved.getAlignment() == 16 && record.getAlignment() == 8,
+                    "function and variable alignment");
             roundTrip(clang, work, module, "symbols", copy -> {
                 var text = copy.print();
                 require(copy.getSourceFileName().equals("extended.c"), "source file survives serialization");

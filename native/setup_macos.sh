@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 # Adapted from script-gd/probe-env at 0c50d7641fc24b8e030f36ac625aa3115dc84a16.
 # Configure a genuine native macOS -Os + ThinLTO source build. Conda supplies
-# only the pinned 20.1.8 compiler, linker and other bootstrap executables.
+# only the pinned 22.1.8 compiler, linker and other bootstrap executables.
 # The common build driver uses the selected Apple SDK/system libc++, NOT the
 # Conda development archives or dylibs. Verify the toolchain before spending
 # an hour compiling the new compiler.
@@ -37,9 +37,9 @@ done
 # Use no-default-config to avoid inadvertently pulling any Conda toolchain
 # default include, library, deployment or rpath configuration into the result.
 "$llvm_bin/clang" --no-default-config --version | tee bootstrap-clang.log
-grep -qE 'clang version 20\.1\.8([[:space:]]|$)' bootstrap-clang.log
+grep -qE 'clang version 22\.1\.8([[:space:]]|$)' bootstrap-clang.log
 "$llvm_bin/ld64.lld" --version | tee bootstrap-ld64.log
-grep -q '20\.1\.8' bootstrap-ld64.log
+grep -q '22\.1\.8' bootstrap-ld64.log
 {
     uname -a
     sw_vers

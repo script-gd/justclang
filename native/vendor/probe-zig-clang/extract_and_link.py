@@ -542,7 +542,7 @@ def library_basename(value: str, target: Target) -> str:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--zig", required=True, help="Path to a Zig 0.15.2 executable")
-    parser.add_argument("--clang", required=True, help="Path to independent Clang (20.1.8 preferred)")
+    parser.add_argument("--clang", required=True, help="Path to independent Clang (22.1.8 preferred)")
     parser.add_argument("--lld", required=True, help="Path to the LLD bin directory, generic lld, or correct flavor")
     parser.add_argument("--target", required=True, help="One of " + ", ".join(TARGETS))
     parser.add_argument("--out", required=True, type=Path, help="Per-target output directory (no spaces)")

@@ -69,12 +69,11 @@ public:
     }
 };
 
-std::unique_ptr<llvm::TargetMachine> createTargetMachine(llvm::StringRef triple) {
+std::unique_ptr<llvm::TargetMachine> createTargetMachine(const llvm::Triple &triple) {
     if (triple.empty()) return {};
-    const llvm::Triple targetTriple(triple);
-    if ((targetTriple.getArch() != llvm::Triple::x86_64 &&
-         targetTriple.getArch() != llvm::Triple::aarch64) ||
-        !(targetTriple.isOSLinux() || targetTriple.isMacOSX() || targetTriple.isOSWindows())) {
+    if ((triple.getArch() != llvm::Triple::x86_64 &&
+         triple.getArch() != llvm::Triple::aarch64) ||
+        !(triple.isOSLinux() || triple.isMacOSX() || triple.isOSWindows())) {
         throw std::invalid_argument("Unsupported LLVM module target: " + triple.str());
     }
     initializeTargetsOnce();
@@ -453,16 +452,16 @@ void JNICALL configureModule(JNIEnv *env, jclass, jlong id, jstring target) {
         auto &m = module(id);
         if (passPipelineUses(m))
             throw std::logic_error("The target of an active LLVM pass pipeline cannot change");
-        const auto triple = utf8(env, target);
+        auto triple = llvm::Triple(utf8(env, target));
         auto machine = createTargetMachine(triple);
         if (!machine) throw std::invalid_argument("Missing LLVM module target");
-        m.setTargetTriple(triple);
+        m.setTargetTriple(std::move(triple));
         m.setDataLayout(machine->createDataLayout());
     });
 }
 
 jstring JNICALL moduleTriple(JNIEnv *env, jclass, jlong id) {
-    return guarded(env, [&] { return toJavaString(env, module(id).getTargetTriple()); });
+    return guarded(env, [&] { return toJavaString(env, module(id).getTargetTriple().str()); });
 }
 
 jstring JNICALL moduleDataLayout(JNIEnv *env, jclass, jlong id) {
@@ -498,14 +497,14 @@ void JNICALL runModule(JNIEnv *env, jclass, jlong id, jobject pipeline) {
                 runIrGuarded([&] {
                     analyses.modules.getResult<llvm::FunctionAnalysisManagerModuleProxy>(m);
                 });
-                const auto triple = m.getTargetTriple();
+                const auto triple = m.getTargetTriple().str();
                 const auto layout = m.getDataLayoutStr();
                 auto kept = llvm::PreservedAnalyses::none();
                 withFunctionAnalyses(m, analyses.functions, [&](jlong scope) {
                     kept = bindings.invoke(std::get<Callback>(step).get(), id, scope);
                 });
                 runIrGuarded([&] {
-                    if (m.getTargetTriple() != triple || m.getDataLayoutStr() != layout) {
+                    if (m.getTargetTriple().str() != triple || m.getDataLayoutStr() != layout) {
                         throw std::logic_error("A Java LLVM module pass cannot change the active pipeline target");
                     }
                     requireValidModule(m);
@@ -551,7 +550,7 @@ jlong JNICALL linkCopies(JNIEnv *env, jclass, jlong destination, jlong source) {
             throw std::invalid_argument("LLVM linking requires two distinct modules in one context");
         }
         if (!dst.getTargetTriple().empty() && !src.getTargetTriple().empty()
-                && dst.getTargetTriple() != src.getTargetTriple()) {
+                && dst.getTargetTriple().str() != src.getTargetTriple().str()) {
             throw std::invalid_argument("LLVM module target triples differ");
         }
         const auto &dstLayout = dst.getDataLayout().getStringRepresentation();

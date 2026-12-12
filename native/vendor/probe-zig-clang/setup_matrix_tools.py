@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Prepare and verify native Zig 0.15.2 + independent LLVM 20 for a CI host.
+"""Prepare and verify native Zig 0.15.2 + independent LLVM 22 for a CI host.
 
 Linux/macOS LLVM is installed by the workflow. On Windows, reuse a verified
-native LLVM 20.1.8 installation or install the pinned official release.
+native LLVM 22.1.8 installation or install the pinned official release.
 """
 from __future__ import annotations
 
@@ -25,11 +25,11 @@ import zipfile
 
 ZIG_VERSION = "0.15.2"
 ZIG_INDEX = "https://ziglang.org/download/index.json"
-LLVM_VERSION = "20.1.8"
+LLVM_VERSION = "22.1.8"
 LLVM_RELEASE = f"https://github.com/llvm/llvm-project/releases/download/llvmorg-{LLVM_VERSION}"
 WINDOWS_INSTALLERS = {
-    "x64": ("win64", "3197846a2b19063687dd56e93e34cd941e3548d907f23a6131571321bdf9fe7b"),
-    "arm64": ("woa64", "7c4ac97eb2ae6b960ca5f9caf3ff6124c8d2a18cc07a7840a4d2ea15537bad8e"),
+    "x64": ("win64", "16e5709785fef73c854646241c4a92c5cd574318d1b33c63330dd7721903e55c"),
+    "arm64": ("woa64", "76f44ef1ba6eeb5a65904e9500f042f588fade49952778ce48f0374daa934396"),
 }
 HOSTS = tuple(f"{os_name}-{arch}" for os_name in ("linux", "windows", "macos") for arch in ("x64", "arm64"))
 ARCH = {"amd64": "x64", "x86_64": "x64", "arm64": "arm64", "aarch64": "arm64"}
@@ -203,7 +203,7 @@ def inspect_llvm(bin_dir: Path, host: str) -> tuple[Path, Path, dict]:
         try:
             native_binary(clang, host)
         except RuntimeError:
-            versioned = bin_dir / "clang-20"
+            versioned = bin_dir / "clang-22"
             if versioned.is_file():
                 clang = versioned
     for exe in (clang, readobj):
@@ -250,7 +250,7 @@ def windows_candidates(llvm_bin: Path | None) -> list[Path]:
 def locate_llvm(host: str, work: Path, llvm_bin: Path | None) -> tuple[Path, Path, Path, dict]:
     os_name, arch = host.split("-")
     if os_name != "windows":
-        ensure(llvm_bin is not None, "--llvm-bin is required on Linux and macOS; install LLVM 20 first")
+        ensure(llvm_bin is not None, "--llvm-bin is required on Linux and macOS; install LLVM 22 first")
         bin_dir = llvm_bin.absolute()
         clang, readobj, versions = inspect_llvm(bin_dir, host)
         return bin_dir, clang, readobj, versions

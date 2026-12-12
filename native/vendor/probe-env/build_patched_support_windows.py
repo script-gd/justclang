@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Native Windows LLVM 20.1.8 Support archive patch validation.
+"""Native Windows LLVM 22.1.8 Support archive patch validation.
 
-Use the pinned, complete release SDK installed by setup_windows_llvm_dev.py.
+Use a complete LLVM 22.1.8 release SDK with native static libraries.
 Do not rebuild LLVM, change the installed SDK, or interpose a shared LLVM.
 Build only the three affected TUs with the runner's MSVC compiler and replace
 their members in a copied COFF archive. Verify all untouched object payloads.
@@ -19,10 +19,11 @@ import shutil
 import struct
 import subprocess
 import sys
-import tarfile
 
 from build_patched_support import (
-    BASE_URL, PATCHES, SOURCES, TU_BY_PATH, VERSION, answer, invoke, sha_bytes, sha_file,
+    PATCHES, SOURCE_ROOT, SUPPORT_SOURCE_DIRS, TU_BY_PATH, VERSION, answer,
+    extract_support_sources, fetch_source_archive, invoke, require_support_source,
+    sha_bytes, sha_file,
 )
 
 EXPECTED_UNITS = ("CrashRecoveryContext.cpp", "Process.cpp", "Signals.cpp")
@@ -122,42 +123,22 @@ def read_coff_archive(path: Path, machine: int) -> list[ArchiveMember]:
 
 
 def get_source_windows(out: Path) -> tuple[Path, list[dict]]:
-    """Use the same immutable upstream source digests as the Linux probe."""
+    """Use the same verified upstream source as the Linux probe."""
     downloads = out / "downloads"
     downloads.mkdir()
     source = out / "source"
     source.mkdir()
-    records = []
+    archive, record = fetch_source_archive(downloads, "curl.exe")
     tar = shutil.which("tar.exe")
-    for name, expected in SOURCES.items():
-        archive = downloads / f"{name}-{VERSION}.src.tar.xz"
-        url = f"{BASE_URL}/{archive.name}"
-        invoke(["curl.exe", "--fail", "--location", "--retry", "3",
-                "--output", archive, url])
-        actual = sha_file(archive)
-        if actual != expected:
-            raise RuntimeError(f"Source hash mismatch: {archive.name}: {actual} != {expected}")
-        print(f"Verified {archive.name}: sha256={actual}", flush=True)
-        dest = source / name
-        # Native bsdtar copes with the LLVM test tree's long Windows paths
-        # more efficiently. The tarball is digest-verified before extraction.
-        extracted = False
-        if tar:
-            dest.mkdir()
-            cmd = [tar, "-xf", str(archive), "-C", str(dest), "--strip-components=1"]
-            print("+", subprocess.list2cmdline(cmd), flush=True)
-            completed = subprocess.run(cmd, check=False)
-            extracted = completed.returncode == 0
-            if not extracted:
-                shutil.rmtree(dest)
-        if not extracted:
-            with tarfile.open(archive, "r:xz") as handle:
-                handle.extractall(source, filter="data")
-            (source / f"{name}-{VERSION}.src").rename(dest)
-        records.append({"asset": archive.name, "url": url, "sha256": actual})
-    if not (source / "llvm/lib/Support/CrashRecoveryContext.cpp").is_file():
-        raise RuntimeError("Unexpected upstream source archive layout")
-    return source, records
+    # Native bsdtar copes with the LLVM test tree's long Windows paths.
+    if tar:
+        cmd = [tar, "-xf", str(archive), "-C", str(source),
+               *(f"{SOURCE_ROOT}/{name}" for name in SUPPORT_SOURCE_DIRS)]
+        print("+", subprocess.list2cmdline(cmd), flush=True)
+        if subprocess.run(cmd, check=False).returncode == 0:
+            return require_support_source(source), [record]
+        shutil.rmtree(source)
+    return extract_support_sources(archive, source), [record]
 
 
 
@@ -266,9 +247,7 @@ def private_config_header(source: Path, out: Path, installed: Path,
 
 
 def compile_flags(llvm_flags: str, assertions: bool, rtti: bool, eh: bool) -> list[str]:
-    # Match LLVM 20.1.8 AddLLVM.cmake / HandleLLVMOptions.cmake. The installed
-    # SDK was built as Release /MT; current VS is binary-compatible and is
-    # required because the hosted STL rejects the SDK's old clang-cl 20.
+    # Match the native Release LLVM SDK built with the static MSVC runtime.
     definitions = [
         "WIN32", "_WINDOWS", "UNICODE", "_UNICODE", "NOMINMAX",
         "WIN32_LEAN_AND_MEAN", "LIBXML_STATIC", "_CRT_SECURE_NO_WARNINGS",
@@ -388,7 +367,7 @@ def main() -> None:
                         "member": old.basename, "native_machine": f"{machine:#x}",
                         "original_size": old.size, "patched_size": obj.stat().st_size,
                         "original_sha256": old.sha256, "patched_sha256": digest})
-    # llvm-ar 20.1.8 explicitly supports --format=coff; this rebuilds both
+    # llvm-ar --format=coff rebuilds both
     # required linker members and replaces by unique basename in-place.
     invoke([ar, "--format=coff", "rcs", patched_archive,
             *(compiled[unit][0] for unit in units)])

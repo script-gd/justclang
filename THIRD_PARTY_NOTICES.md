@@ -3,9 +3,9 @@
 JustClang's original Java and JNI code, build and packaging scripts are
 available under LGPL-3.0-only. See `LICENSE` and `COPYING`.
 
-- LLVM, Clang and LLD 20.1.8 are licensed under Apache-2.0 WITH
+- LLVM, Clang and LLD 22.1.8 are licensed under Apache-2.0 WITH
   LLVM-exception. JNI distributions include their license. The source is the
-  `llvmorg-20.1.8` release of [LLVM](https://github.com/llvm/llvm-project/tree/llvmorg-20.1.8).
+  `llvmorg-22.1.8` release of [LLVM](https://github.com/llvm/llvm-project/tree/llvmorg-22.1.8).
   The JustClang native build specifies the exact toolchain integration and
   patches. Its upstream integration snapshot is
   [probe-env 0c50d764](https://github.com/script-gd/probe-env/tree/0c50d7641fc24b8e030f36ac625aa3115dc84a16).

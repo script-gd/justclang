@@ -45,7 +45,10 @@ public final class Attribute {
         return getWithMemoryEffects(context, access, access, access);
     }
 
-    /** Creates a `memory(...)` attribute with separate effects per location. */
+    /**
+     * Creates a memory attribute for argument, inaccessible, and all remaining memory.
+     * {@code other} also covers errno and target-specific memory in LLVM 22.
+     */
     public static Attribute getWithMemoryEffects(LLVMContext context, MemoryAccess arguments,
                                                  MemoryAccess inaccessible, MemoryAccess other) {
         return new Attribute(context, MetaNative.memoryAttribute(context.handle(),

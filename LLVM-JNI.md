@@ -4,7 +4,7 @@ Use this checklist when adding a type, instruction, analysis, pass, or native en
 
 ## Java API
 
-- [ ] Match the LLVM 20.1.8 C++ object model, method name, argument order, and return type. Use Java naming conventions, overloads, enums, and collections.
+- [ ] Match the LLVM 22.1.8 C++ object model, method name, argument order, and return type. Use Java naming conventions, overloads, enums, and collections.
 - [ ] Preserve LLVM semantics. For example, `IRBuilder.createAdd` returns `Value` because the builder may fold the operation to a constant. Loads, GEPs, and calls accept explicit types for opaque pointers.
 - [ ] Use `AutoCloseable` for owning objects. Keep borrowed handles private and check their context, type, and lifetime at the native boundary.
 - [ ] Make mutation and ownership transfers explicit. A deleted value invalidates its Java handle. A replacement changes the uses of the old value while retaining the identities of the two values.

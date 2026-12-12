@@ -1,11 +1,8 @@
 #!/usr/bin/env python3
 """Obtain pinned, native Windows clang-cl/LLD bootstrap tools.
 
-The source being compiled is still LLVM 20.1.8. Current VS2026 MSVC STL
-requires Clang >=22, so use LLVM 22.1.8 for *build tools only*. Never link
-any of the bootstrap LLVM archives. Source TableGen is compiled anew.
-The ordinary setup_matrix_tools.py obtains LLVM 20.1.8 separately
-for the reference toolchain after this build.
+Use the same LLVM release as the embedded sources. Never link any of
+the bootstrap LLVM archives. Source TableGen is compiled anew.
 """
 from __future__ import annotations
 
@@ -21,10 +18,9 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "probe-zig-clang"))
-from setup_matrix_tools import fetch, host_check, native_binary, ensure, command  # noqa: E402
-
-VERSION = "22.1.8"
-URL = f"https://github.com/llvm/llvm-project/releases/download/llvmorg-{VERSION}"
+from setup_matrix_tools import (  # noqa: E402
+    LLVM_RELEASE as URL, LLVM_VERSION as VERSION, fetch, host_check, native_binary, ensure, command,
+)
 # The asset sizes and SHA-256 checksums are from the official release metadata.
 ASSETS = {
     "windows-x64": (
@@ -196,7 +192,7 @@ def main() -> None:
           "free disk bytes:", shutil.disk_usage(work).free, flush=True)
     bin_dir, metadata = installer_bin(work, a.host)
     metadata["smoke"] = smoke(bin_dir, a.host, work)
-    metadata["note"] = "LLVM 22.1.8 bootstrap only; embedded source remains 20.1.8"
+    metadata["note"] = f"LLVM {VERSION} bootstrap tools only. Embedded libraries are built from source."
     out = a.out.resolve()
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")

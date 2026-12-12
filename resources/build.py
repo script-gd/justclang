@@ -388,7 +388,7 @@ def build(args: argparse.Namespace, stage: Path) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--llvm-bin", type=Path, required=True, help="Native LLVM 20.1.8 tools directory")
+    parser.add_argument("--llvm-bin", type=Path, required=True, help="Native LLVM 22.1.8 tools directory")
     parser.add_argument("--out", type=Path, required=True, help="Destination for resources, sources and licenses")
     parser.add_argument("--work", type=Path, default=Path.cwd(), help="Parent for temporary Zig trace work")
     parser.add_argument("--zig", type=Path, help="Use this native Zig 0.15.2 executable instead of downloading")

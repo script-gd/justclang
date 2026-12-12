@@ -1,7 +1,7 @@
 package gd.script.justclang.llvm;
 
 public final class IntegerType extends Type {
-    /** LLVM 20's maximum integer bit width. */
+    /** Maximum integer bit width in llvm::IntegerType. */
     public static final int MAX_INT_BITS = 1 << 23;
 
     IntegerType(LLVMContext context, long handle) {

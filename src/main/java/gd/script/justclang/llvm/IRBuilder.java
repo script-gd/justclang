@@ -1104,18 +1104,24 @@ public final class IRBuilder implements AutoCloseable {
 
     private enum Lifetime { START, END, INVARIANT_START }
 
+    /** Marks the start of the lifetime of the allocation addressed by the pointer. */
     public CallInst createLifetimeStart(Value pointer) {
-        return createLifetimeStart(pointer, null);
+        return lifetime(Lifetime.START, pointer, null);
     }
 
+    /** @deprecated LLVM 22 lifetime markers use the entire allocation and ignore the byte count. */
+    @Deprecated
     public CallInst createLifetimeStart(Value pointer, ConstantInt size) {
         return lifetime(Lifetime.START, pointer, size);
     }
 
+    /** Marks the end of the lifetime of the allocation addressed by the pointer. */
     public CallInst createLifetimeEnd(Value pointer) {
-        return createLifetimeEnd(pointer, null);
+        return lifetime(Lifetime.END, pointer, null);
     }
 
+    /** @deprecated LLVM 22 lifetime markers use the entire allocation and ignore the byte count. */
+    @Deprecated
     public CallInst createLifetimeEnd(Value pointer, ConstantInt size) {
         return lifetime(Lifetime.END, pointer, size);
     }

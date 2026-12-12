@@ -128,10 +128,12 @@ class IntrinsicTypes {
             require(type->isIntegerTy(), "Cannot narrow intrinsic type");
             return narrowElement(type, 1);
         }
-        case Descriptor::HalfVecArgument: {
-            auto *vector = dyn_cast<VectorType>(argument(d.getArgumentNumber()));
-            require(vector && vector->getElementCount().isKnownEven(), "Cannot halve intrinsic vector type");
-            return VectorType::getHalfElementsVectorType(vector);
+        case Descriptor::OneNthEltsVecArgument: {
+            auto *vector = dyn_cast<VectorType>(argument(d.getRefArgNumber()));
+            auto divisor = d.getVectorDivisor();
+            require(vector && vector->getElementCount().isKnownMultipleOf(divisor),
+                    "Cannot divide the intrinsic vector element count");
+            return VectorType::getOneNthElementsVectorType(vector, divisor);
         }
         case Descriptor::SameVecWidthArgument: {
             auto *element = decode();
@@ -315,7 +317,7 @@ jlong JNICALL callIntrinsic(JNIEnv *env, jclass, jlong id, jstring intrinsic,
         auto intrinsicId = requireIntrinsic(requested);
         auto overloads = overloadTypes(env, ir.getContext(), types);
         auto *signature = intrinsicType(ir.getContext(), intrinsicId, overloads);
-        auto attrs = Intrinsic::getAttributes(ir.getContext(), intrinsicId);
+        auto attrs = Intrinsic::getAttributes(ir.getContext(), intrinsicId, signature);
         require(arguments.size() >= signature->getNumParams() &&
                 (signature->isVarArg() || arguments.size() == signature->getNumParams()),
                 "Wrong number of intrinsic arguments");
@@ -411,11 +413,15 @@ jlong JNICALL lifetime(JNIEnv *env, jclass, jlong id, jint operation, jlong poin
         }
         switch (operation) {
         case 0:
-            preflight(ir, Intrinsic::lifetime_start, {ptr->getType()});
-            return rememberValue(ir.CreateLifetimeStart(ptr, size));
-        case 1:
-            preflight(ir, Intrinsic::lifetime_end, {ptr->getType()});
-            return rememberValue(ir.CreateLifetimeEnd(ptr, size));
+        case 1: {
+            // Match LLVM's upgrade of old lifetime markers. The intrinsic now
+            // operates on the allocation rather than carrying a separate size.
+            auto *allocation = ptr->stripPointerCasts();
+            require(isa<AllocaInst, PoisonValue>(allocation), "LLVM lifetime markers expect an alloca or poison");
+            bool start = operation == 0;
+            preflight(ir, start ? Intrinsic::lifetime_start : Intrinsic::lifetime_end, {allocation->getType()});
+            return rememberValue(start ? ir.CreateLifetimeStart(allocation) : ir.CreateLifetimeEnd(allocation));
+        }
         case 2:
             preflight(ir, Intrinsic::invariant_start, {ptr->getType()});
             return rememberValue(ir.CreateInvariantStart(ptr, size));
@@ -517,7 +523,9 @@ jlong JNICALL vectorSplice(JNIEnv *env, jclass, jlong id, jlong leftId, jlong ri
         auto count = static_cast<int64_t>(vector->getElementCount().getKnownMinValue());
         require(offset >= -count && offset < count, "Splice offset is outside the vector");
         auto label = utf8(env, name);
-        if (isa<ScalableVectorType>(vector)) preflight(ir, Intrinsic::vector_splice, {vector});
+        if (isa<ScalableVectorType>(vector)) {
+            preflight(ir, offset >= 0 ? Intrinsic::vector_splice_left : Intrinsic::vector_splice_right, {vector});
+        }
         return rememberValue(ir.CreateVectorSplice(left, right, offset, label));
     });
 }

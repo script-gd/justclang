@@ -1,6 +1,6 @@
 """Attribute final native linker-map bytes; never count symbol and input rows twice.
 
-ELF LLD v20 map uses actual input section contributions (including synthesized
+ELF LLD v22 map uses actual input section contributions (including synthesized
 sections). Darwin ld's map exposes live symbol ranges, not per-object
 contributions for every section, so its archive accounting is a lower bound.
 Section/map sizes are not file sizes: instructions/data can be included while
@@ -13,7 +13,7 @@ from collections import Counter
 from pathlib import Path
 import re
 
-# Actual LLVM 20.1.8 lld/ELF/MapFile.cpp writeHeader format: fixed-width
+# Actual LLVM 22.1.8 lld/ELF/MapFile.cpp writeHeader format: fixed-width
 # address/LMA/size/alignment followed by one space, then Out/In/Symbol with
 # precisely 0/8/16 extra spaces respectively.
 _ELF_ROW = re.compile(

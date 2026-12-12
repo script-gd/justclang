@@ -4,13 +4,13 @@ Use JDK 25, Python 3.13, Git, curl, CMake, Ninja, and XZ Utils. Set `JAVA_HOME` 
 
 ## Build the native libraries
 
-Build each library on its matching OS and architecture. Host IDs are `linux-x64`, `linux-arm64`, `macos-x64`, `macos-arm64`, `windows-x64`, and `windows-arm64`. Every build embeds LLVM 20.1.8. Use fresh build directories.
+Build each library on its matching OS and architecture. Host IDs are `linux-x64`, `linux-arm64`, `macos-x64`, `macos-arm64`, `windows-x64`, and `windows-arm64`. Every build embeds LLVM 22.1.8. Use fresh build directories.
 
-**Linux.** Install Clang, LLD, and LLVM tools 20.1.8, plus the system C and C++ development headers.
+**Linux.** Install Clang, LLD, and LLVM tools 22.1.8, plus the system C and C++ development headers.
 
 ```sh
 host=linux-x64
-llvm_bin=/usr/lib/llvm-20/bin
+llvm_bin=/usr/lib/llvm-22/bin
 python3 native/build.py --host "$host" --llvm-bin "$llvm_bin" \
   --work native-work --stage "native-stage/$host"
 ```
@@ -24,7 +24,7 @@ $llvmBin = (Get-Content -Raw windows-bootstrap.json | ConvertFrom-Json).bin
 python native/build.py --host $hostId --llvm-bin $llvmBin --work native-work --stage "native-stage/$hostId"
 ```
 
-**macOS.** Install Xcode and activate the LLVM 20.1.8 Conda environment used by CI. Run `bash native/setup_macos.sh macos-arm64` or `bash native/setup_macos.sh macos-x64`. [Toolchain setup](.github/workflows/ci.yml)
+**macOS.** Install Xcode and activate the LLVM 22.1.8 Conda environment used by CI. Run `bash native/setup_macos.sh macos-arm64` or `bash native/setup_macos.sh macos-x64`. [Toolchain setup](.github/workflows/ci.yml)
 
 Test the native library on its build host. On Linux x64, run the following command.
 
@@ -34,10 +34,10 @@ Test the native library on its build host. On Linux x64, run the following comma
 
 ## Build the cross-compilation resources
 
-On Linux x64 with LLVM 20.1.8, generate one archive for all six targets.
+On Linux x64 with LLVM 22.1.8, generate one archive for all six targets.
 
 ```sh
-python3 resources/build.py --llvm-bin /usr/lib/llvm-20/bin --out resource-stage
+python3 resources/build.py --llvm-bin /usr/lib/llvm-22/bin --out resource-stage
 ```
 
 The script downloads Zig 0.15.2. Use `--work` to select an ASCII path without spaces for its temporary files. [Resource build options](resources/README.md)
@@ -64,5 +64,5 @@ On Linux x64, use the fat JAR and LLVM tools to optimize the GDCC fixture for al
 
 ```sh
 python3 scripts/test_gdcc_llvm.py --jar "$jar" --work build/gdcc-llvm \
-  --llvm-readobj /usr/lib/llvm-20/bin/llvm-readobj
+  --llvm-readobj /usr/lib/llvm-22/bin/llvm-readobj
 ```

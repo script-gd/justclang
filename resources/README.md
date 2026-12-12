@@ -1,10 +1,10 @@
 # Cross-compilation resources
 
 Use a native Python 3.12 or later and the stock Clang, LLD, and llvm-readobj
-tools from LLVM 20.1.8. One host can generate resources for all six targets.
+tools from LLVM 22.1.8. One host can generate resources for all six targets.
 
 ```sh
-python3 resources/build.py --llvm-bin /usr/lib/llvm-20/bin --out resource-stage
+python3 resources/build.py --llvm-bin /usr/lib/llvm-22/bin --out resource-stage
 ```
 
 The builder validates its Zig 0.15.2 release downloads against SHA-256 values

@@ -82,8 +82,8 @@ def load_native(root, host):
     meta = json.loads((directory / "metadata.json").read_text(encoding="utf-8-sig"))
     if meta.get("host") != host or meta.get("status") != "built":
         raise ValueError(f"unexpected build metadata in {directory}")
-    if (meta.get("llvm_version"), meta.get("opt"), meta.get("lto")) != ("20.1.8", "Os", "thin"):
-        raise ValueError(f"expected LLVM 20.1.8 -Os/ThinLTO native binary for {host}")
+    if (meta.get("llvm_version"), meta.get("opt"), meta.get("lto")) != ("22.1.8", "Os", "thin"):
+        raise ValueError(f"expected LLVM 22.1.8 -Os/ThinLTO native binary for {host}")
     for flag in ("actual_objects_verified", "only_system_dependencies"):
         if meta.get(flag) is not True:
             raise ValueError(f"{host} native artifact lacks {flag} evidence")
@@ -106,8 +106,8 @@ def stage_resources(original, output):
         if content.get("schema") != 1 or content.get("payload_layout", "files/<sha256>") != "files/<sha256>":
             raise ValueError("unsupported resource manifest schema")
         versions = content["versions"]
-        if (versions.get("clang"), versions.get("zig")) != ("20.1.8", "0.15.2"):
-            raise ValueError("resources must pin clang 20.1.8 and Zig 0.15.2")
+        if (versions.get("clang"), versions.get("zig")) != ("22.1.8", "0.15.2"):
+            raise ValueError("resources must pin clang 22.1.8 and Zig 0.15.2")
         paths, includes = content["file_map"], content["target_include_directories"]
         if not paths or set(includes) != set(HOSTS):
             raise ValueError("expected a full six-target shared resource kit")

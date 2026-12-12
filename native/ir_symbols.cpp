@@ -13,6 +13,7 @@
 #include <llvm/IR/Module.h>
 #include <llvm/Support/Error.h>
 #include <llvm/Support/MathExtras.h>
+#include <llvm/TargetParser/Triple.h>
 
 #include <limits>
 #include <optional>
@@ -243,7 +244,12 @@ void JNICALL setGlobalBoolean(JNIEnv *env, jclass, jlong id, jint property, jboo
 
 jlong JNICALL globalAlignment(JNIEnv *env, jclass, jlong id) {
     return guarded(env, [&]() -> jlong {
-        const auto align = asValue<GlobalObject>(id).getAlign();
+        const auto &object = asValue<GlobalObject>(id);
+        MaybeAlign align;
+        if (auto *function = dyn_cast<Function>(&object))
+            align = function->getAlign();
+        else if (auto *variable = dyn_cast<GlobalVariable>(&object))
+            align = variable->getAlign();
         return align ? javaUnsigned(align->value()) : 0;
     });
 }
@@ -253,7 +259,14 @@ void JNICALL setGlobalAlignment(JNIEnv *env, jclass, jlong id, jlong alignment) 
         if (alignment < 0 || static_cast<uint64_t>(alignment) > Value::MaximumAlignment ||
             (alignment != 0 && !isPowerOf2_64(static_cast<uint64_t>(alignment))))
             throw std::invalid_argument("LLVM global alignment must be zero or a supported power of two");
-        asValue<GlobalObject>(id).setAlignment(MaybeAlign(static_cast<uint64_t>(alignment)));
+        auto &object = asValue<GlobalObject>(id);
+        const MaybeAlign align(static_cast<uint64_t>(alignment));
+        if (auto *function = dyn_cast<Function>(&object))
+            function->setAlignment(align);
+        else if (auto *variable = dyn_cast<GlobalVariable>(&object))
+            variable->setAlignment(align);
+        else if (align)
+            throw std::invalid_argument("LLVM alignment applies to functions and global variables");
     });
 }
 
@@ -510,7 +523,7 @@ void JNICALL setModuleText(JNIEnv *env, jclass, jlong id, jint field, jstring te
         case 1: owner.setModuleInlineAsm(content); break;
         case 2: owner.appendModuleInlineAsm(content); break;
         case 3: owner.setModuleIdentifier(content); break;
-        case 4: owner.setTargetTriple(content); break;
+        case 4: owner.setTargetTriple(Triple(content)); break;
         case 5: owner.setDataLayout(dataLayout(content)); break;
         default: throw std::invalid_argument("Unknown LLVM module text field");
         }

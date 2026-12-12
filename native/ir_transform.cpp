@@ -10,7 +10,6 @@
 #include <llvm/IR/Module.h>
 #include <llvm/IR/Verifier.h>
 #include <llvm/Support/raw_ostream.h>
-#include <llvm/TargetParser/Triple.h>
 #include <llvm/Transforms/Utils/Local.h>
 
 namespace justclang::ir {
@@ -31,7 +30,7 @@ struct LocalQuery {
 
     explicit LocalQuery(const llvm::Function &function)
         : layout(function.getParent()->getDataLayout()),
-          libraryImpl(llvm::Triple(function.getParent()->getTargetTriple())), library(libraryImpl, &function) {}
+          libraryImpl(function.getParent()->getTargetTriple()), library(libraryImpl, &function) {}
 };
 
 void verifyFunctionForCfgTransform(const llvm::Function &function) {
@@ -135,9 +134,9 @@ bool isMustTailCall(const llvm::Instruction *instruction) {
 }
 
 bool followsMustTailCall(const llvm::Instruction &instruction) {
-    const auto *previous = instruction.getPrevNonDebugInstruction();
+    const auto *previous = instruction.getPrevNode();
     return isMustTailCall(previous) || (llvm::isa_and_present<llvm::BitCastInst>(previous)
-        && isMustTailCall(previous->getPrevNonDebugInstruction()));
+        && isMustTailCall(previous->getPrevNode()));
 }
 
 void JNICALL moveInstruction(JNIEnv *env, jclass, jlong id, jlong anchorId, jboolean after) {

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Specialize Clang 20.1.8 for CPU-only C/C23 (CUDA/HIP/SYCL/HLSL).
+"""Specialize Clang 22.1.8 for CPU-only C/C23 (CUDA/HIP/SYCL/HLSL).
 
 Use constant reads of language flags in parser, Sema, AST, frontend and
 CodeGen, preserving LangOptions layout and option marshalling; eliminate
@@ -38,7 +38,7 @@ SCOPES = (
     "include/clang/Lex", "include/clang/Parse",
 )
 
-# Audited receiver names for these fields in these directories in 20.1.8.
+# Audited receiver names for these fields in these directories in 22.1.8.
 # In particular, L (SemaInit.cpp) and LO (CGException.cpp) are LangOptions
 # references, not other objects with fields named CUDA or HLSL.
 RECEIVERS = ("getLangOpts()", "LangOpts", "Opts", "L", "Lang",
@@ -54,7 +54,7 @@ def apply(root: Path) -> dict:
     def read(relative: str) -> str:
         p = clang / relative
         if not p.is_file():
-            raise ValueError(f"missing LLVM 20.1.8 source: {p}")
+            raise ValueError(f"missing LLVM 22.1.8 source: {p}")
         return changes.get(p, p.read_text(encoding="utf-8"))
 
     def write(relative: str, text: str) -> None:
@@ -90,10 +90,10 @@ def apply(root: Path) -> dict:
                 count_files += 1
     # Counts verified against pristine tag. Other C-only patches can remove
     # entire dispatch blocks subsequently, so apply this before them.
-    if sum(counts.values()) != 469 or count_files != 77:
+    if sum(counts.values()) != 525 or count_files != 85:
         raise ValueError(
             f"offload language-flag anchor mismatch: {sum(counts.values())} reads in "
-            f"{count_files} files (expected 469/77): {dict(counts)}"
+            f"{count_files} files (expected 525/85): {dict(counts)}"
         )
 
     # Remove CUDA target-context work performed even when parsing ordinary C
@@ -144,7 +144,7 @@ def apply(root: Path) -> dict:
     replace("lib/Parse/ParseDecl.cpp",
             "  case tok::kw_cbuffer:\n"
             "  case tok::kw_tbuffer:\n"
-            "    SingleDecl = ParseHLSLBuffer(DeclEnd);\n"
+            "    SingleDecl = ParseHLSLBuffer(DeclEnd, DeclAttrs);\n"
             "    break;\n",
             "  // GDCC C-only: HLSL buffer declarations are not supported.\n")
 
@@ -156,25 +156,33 @@ def apply(root: Path) -> dict:
     decl_handlers = {
         "CUDAConstant": "handleConstantAttr(S, D, AL);",
         "CUDAGlobal": "handleGlobalAttr(S, D, AL);",
+        # Clang 22 groups nvptx_kernel and amdgpu_kernel under DeviceKernel.
+        "DeviceKernel": "handleDeviceKernelAttr(S, D, AL);",
         "CUDADevice": "handleDeviceAttr(S, D, AL);",
         "CUDAGridConstant": "handleGridConstantAttr(S, D, AL);",
         "HIPManaged": "handleManagedAttr(S, D, AL);",
         "CUDALaunchBounds": "handleLaunchBoundsAttr(S, D, AL);",
+        "CUDAClusterDims": "handleClusterDimsAttr(S, D, AL);",
+        "CUDANoCluster": "handleNoClusterAttr(S, D, AL);",
         "CUDAShared": "handleSharedAttr(S, D, AL);",
         "SYCLKernel": "S.SYCL().handleKernelAttr(D, AL);",
+        "SYCLExternal": "handleSimpleAttribute<SYCLExternalAttr>(S, D, AL);",
         "SYCLKernelEntryPoint": "S.SYCL().handleKernelEntryPointAttr(D, AL);",
         "SYCLSpecialClass": "handleSimpleAttribute<SYCLSpecialClassAttr>(S, D, AL);",
+        "RootSignature": "S.HLSL().handleRootSignatureAttr(D, AL);",
         "HLSLNumThreads": "S.HLSL().handleNumThreadsAttr(D, AL);",
         "HLSLWaveSize": "S.HLSL().handleWaveSizeAttr(D, AL);",
-        "HLSLSV_GroupThreadID": "S.HLSL().handleSV_GroupThreadIDAttr(D, AL);",
-        "HLSLSV_GroupID": "S.HLSL().handleSV_GroupIDAttr(D, AL);",
-        "HLSLSV_GroupIndex": "handleSimpleAttribute<HLSLSV_GroupIndexAttr>(S, D, AL);",
+        "HLSLVkExtBuiltinInput": "S.HLSL().handleVkExtBuiltinInputAttr(D, AL);",
+        "HLSLVkPushConstant": "S.HLSL().handleVkPushConstantAttr(D, AL);",
+        "HLSLVkConstantId": "S.HLSL().handleVkConstantIdAttr(D, AL);",
+        "HLSLVkBinding": "S.HLSL().handleVkBindingAttr(D, AL);",
         "HLSLGroupSharedAddressSpace": "handleSimpleAttribute<HLSLGroupSharedAddressSpaceAttr>(S, D, AL);",
-        "HLSLSV_DispatchThreadID": "S.HLSL().handleSV_DispatchThreadIDAttr(D, AL);",
         "HLSLPackOffset": "S.HLSL().handlePackOffsetAttr(D, AL);",
         "HLSLShader": "S.HLSL().handleShaderAttr(D, AL);",
         "HLSLResourceBinding": "S.HLSL().handleResourceBindingAttr(D, AL);",
         "HLSLParamModifier": "S.HLSL().handleParamModifierAttr(D, AL);",
+        "HLSLUnparsedSemantic": "S.HLSL().handleSemanticAttr(D, AL);",
+        "HLSLVkLocation": "S.HLSL().handleVkLocationAttr(D, AL);",
     }
     # Check before generated feature validation, which may otherwise ignore
     # a recognized offload attribute rather than fail in C mode.
@@ -182,7 +190,7 @@ def apply(root: Path) -> dict:
     # ParsedAttr switch but normally processed by generated handlers.
     precheck = ("  switch (AL.getKind()) {\n" +
                 "".join(f"  case ParsedAttr::AT_{a}:\n" for a in
-                        (*decl_handlers, "CUDAHost", "CUDAInvalidTarget", "NVPTXKernel")) +
+                        (*decl_handlers, "CUDAHost", "CUDAInvalidTarget")) +
                 "    S.Diag(AL.getLoc(), diag::err_attribute_not_supported_in_lang) << AL << 0;\n"
                 "    return;\n"
                 "  default:\n"
@@ -222,7 +230,13 @@ def apply(root: Path) -> dict:
             "    }\n",
             "    case ParsedAttr::AT_HLSLGroupSharedAddressSpace:\n"
             "    case ParsedAttr::AT_HLSLParamModifier:\n" + type_reject)
+    hlsl_resource_labels = (
+        "    case ParsedAttr::AT_HLSLResourceClass:\n"
+        "    case ParsedAttr::AT_HLSLROV:\n"
+        "    case ParsedAttr::AT_HLSLRawBuffer:\n"
+    )
     replace(p,
+            hlsl_resource_labels +
             "    case ParsedAttr::AT_HLSLContainedType: {\n"
             "      // Only collect HLSL resource type attributes that are in\n"
             "      // decl-specifier-seq; do not collect attributes on declarations or those\n"
@@ -232,7 +246,7 @@ def apply(root: Path) -> dict:
             "        attr.setUsedAsTypeAttr();\n"
             "      break;\n"
             "    }\n",
-            "    case ParsedAttr::AT_HLSLContainedType:\n" + type_reject)
+            hlsl_resource_labels + "    case ParsedAttr::AT_HLSLContainedType:\n" + type_reject)
     replace("lib/Sema/SemaStmtAttr.cpp",
             "  case ParsedAttr::AT_HLSLLoopHint:\n"
             "    return handleHLSLLoopHintAttr(S, St, A, Range);\n"
@@ -325,9 +339,11 @@ def apply(root: Path) -> dict:
             '      llvm::report_fatal_error("HLSL types disabled in GDCC C-only build", false);\n')
     replace("lib/CodeGen/CodeGenTypes.cpp",
             "  case Type::HLSLAttributedResource:\n"
+            "  case Type::HLSLInlineSpirv:\n"
             "    ResultType = CGM.getHLSLRuntime().convertHLSLSpecificType(Ty);\n"
             "    break;\n",
             "  case Type::HLSLAttributedResource:\n"
+            "  case Type::HLSLInlineSpirv:\n"
             '    llvm::report_fatal_error("HLSL resource types disabled in GDCC C-only build", false);\n')
     replace("lib/CodeGen/CGCall.cpp",
             "  if (const HLSLOutArgExpr *OE = dyn_cast<HLSLOutArgExpr>(E)) {\n",
@@ -354,5 +370,5 @@ def apply(root: Path) -> dict:
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("source", type=Path, help="LLVM 20.1.8 monorepo source directory")
+    ap.add_argument("source", type=Path, help="LLVM 22.1.8 monorepo source directory")
     apply(ap.parse_args().source.resolve())

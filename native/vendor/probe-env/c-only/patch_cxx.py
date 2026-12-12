@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Conservative C++ dispatch specialization of LLVM/Clang 20.1.8.
+"""Conservative C++ dispatch specialization of LLVM/Clang 22.1.8.
 
 This is an experimental, version-pinned source patch. It does not delete
 shared C/C++ AST node classes or C++-named translation units: C11/C23 and
@@ -49,7 +49,7 @@ EXTRA={
 # printing diagnostics/types. Leave those semantics intact.
 EXCLUDE={'AST/TemplateBase.cpp','AST/TemplateName.cpp'}
 
-# The actual original snippets are pinned to LLVM 20.1.8 and checked once.
+# The actual original snippets are pinned to LLVM 22.1.8 and checked once.
 # Only parser entry points for tokens exclusively enabled in C++ (or
 # C++ for OpenCL) are specialized; __uuidof, C11 _Static_assert, C23
 # true/false/nullptr/attributes/constexpr and overloadable C are untouched.
@@ -65,7 +65,7 @@ EXPR_REPLACEMENTS=[
     if (NotPrimaryExpression)
       *NotPrimaryExpression = true;
     SourceLocation CoawaitLoc = ConsumeToken();
-    Res = ParseCastExpression(AnyCastExpr);
+    Res = ParseCastExpression(CastParseKind::AnyCastExpr);
     if (!Res.isInvalid())
       Res = Actions.ActOnCoawaitExpr(getCurScope(), CoawaitLoc, Res.get());
     return Res;
@@ -130,9 +130,7 @@ EXPR_REPLACEMENTS=[
 STMT_REPLACEMENTS=[
     ('''  case tok::kw_template: {
     SourceLocation DeclEnd;
-    ParsedAttributes Attrs(AttrFactory);
     ParseTemplateDeclarationOrSpecialization(DeclaratorContext::Block, DeclEnd,
-                                             Attrs,
                                              getAccessSpecifierIfPresent());
     return StmtError();
   }
@@ -172,7 +170,7 @@ def replace_hashed_range(text,first,last,expected_hash,new,path):
 EXPR_RANGES=[
     ('  case tok::annot_cxxscope: { // [C++] id-expression: qualified-id\n',
      '  case tok::kw_new: // [C++] new-expression\n',
-     '731b037d2709a7450395a2b2fa84963ab0256b97b16608535513cb32fba16e26',
+     '97fc761333302dd3721a69bb85c7a88bd15c05092bb34b0d2fd40d690e30518c',
      '''  case tok::annot_cxxscope:
   case tok::annot_template_id:
   case tok::kw_operator:
@@ -225,9 +223,9 @@ PARSER_INIT_REPLACEMENT='''  if (getLangOpts().gdccCxxDisabled()) {
 def apply(root:Path, *, dry_run:bool=False):
     root=Path(root)
     ver=(root/'cmake/Modules/LLVMVersion.cmake').read_text(encoding="utf-8")
-    for field,value in [('MAJOR',20),('MINOR',1),('PATCH',8)]:
+    for field,value in [('MAJOR',22),('MINOR',1),('PATCH',8)]:
         if f'set(LLVM_VERSION_{field} {value})' not in ver:
-            raise ValueError('patch_cxx requires pinned LLVM 20.1.8')
+            raise ValueError('patch_cxx requires pinned LLVM 22.1.8')
     source=root/'clang'
     changes={}
     counts=Counter()
@@ -309,7 +307,7 @@ def apply(root:Path, *, dry_run:bool=False):
             p.write_text(text, encoding="utf-8", newline="\n")
     return {
         'name':'C++ frontend specialization',
-        'llvm_version':'20.1.8',
+        'llvm_version':'22.1.8',
         'changed_files':len(changes),
         'specialized_reads':sum(counts.values()),
         'read_counts':dict(sorted(counts.items())),

@@ -56,7 +56,8 @@ def prepare_probe(archive: Path | None, work: Path) -> Path:
 
 
 def readobj_path(path: str | None) -> str:
-    names = (path,) if path else ("llvm-readobj", "llvm-readobj-20", "llvm-readobj-19", "llvm-readobj-18")
+    names = (path,) if path else ("llvm-readobj-22", "llvm-readobj", "llvm-readobj-21",
+                                  "llvm-readobj-20", "llvm-readobj-19", "llvm-readobj-18")
     for name in names:
         if executable := shutil.which(name):
             return str(Path(executable).resolve())

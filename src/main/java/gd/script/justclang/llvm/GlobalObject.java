@@ -6,11 +6,12 @@ public abstract class GlobalObject extends GlobalValue {
         super(context, handle);
     }
 
-    /** Returns the explicit byte alignment, or zero for the default alignment. */
+    /** Returns the explicit byte alignment of a function or variable, or zero when unspecified. */
     public long getAlignment() {
         return SymbolsNative.globalAlignment(handle());
     }
 
+    /** Sets the explicit byte alignment of a function or variable. Zero clears it. */
     public void setAlignment(long alignment) {
         SymbolsNative.setGlobalAlignment(handle(), alignment);
     }

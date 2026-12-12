@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LGPL-3.0-only
-"""Build the JustClang JNI distribution from LLVM 20.1.8 using -Os and ThinLTO.
+"""Build the JustClang JNI distribution from LLVM 22.1.8 using -Os and ThinLTO.
 
 Each supported host builds its own native machine code from the same pinned
 source and embedded Support patches. Optional compression, XML and terminal
@@ -31,8 +31,10 @@ PROJECT = Path(__file__).resolve().parent
 VENDOR = PROJECT / "vendor" / "probe-env"
 sys.path[:0] = [str(VENDOR), str(PROJECT / "vendor" / "probe-zig-clang")]
 
-from build_patched_support import VERSION, BASE_URL, invoke, answer, sha_file, patched_sources
-from build_size_matrix import SOURCE_ASSET, SOURCE_SHA256, disk_info, save
+from build_patched_support import (
+    BASE_URL, SOURCE_ASSET, SOURCE_SHA256, VERSION, answer, invoke, patched_sources, sha_file,
+)
+from build_size_matrix import disk_info, save
 from audit_native_size import read_sections
 from setup_matrix_tools import host_check, native_binary
 
@@ -89,9 +91,9 @@ def fetch_source_native(work: Path, windows: bool,
         if windows:
             # Only the source subprojects and build infrastructure needed
             # for this target. Skip test-data symlinks and long test paths,
-            # not production source files; tests/docs/examples are OFF.
+            # keeping clang/examples and lld/docs for unconditional CMake includes.
             allowed = {"llvm", "clang", "lld", "cmake", "third-party", "libunwind"}
-            excluded = {"test", "tests", "unittests", "docs", "examples", "benchmarks"}
+            excluded = {"test", "tests", "unittests", "benchmarks"}
             with tarfile.open(archive, "r:xz") as tf:
                 for m in tf:
                     parts = m.name.replace("\\", "/").split("/")
@@ -312,11 +314,10 @@ def clang_settings(host: str, toolbin: Path, jobs: int, thin_jobs: int,
             raise RuntimeError(f"Missing bootstrap tool: {tool}")
     compiler_record = answer([cc, "--version"])
     linker_record = answer([linker, "--version"])
-    bootstrap = "22.1.8" if win else VERSION
-    if not re.search(r"\bclang version " + re.escape(bootstrap) + r"\b", compiler_record):
-        raise RuntimeError(f"Bootstrap compiler must be LLVM {bootstrap}")
-    if not re.search(r"\bLLD " + re.escape(bootstrap) + r"\b", linker_record):
-        raise RuntimeError(f"Bootstrap linker must be LLD {bootstrap}")
+    if not re.search(r"\bclang version " + re.escape(VERSION) + r"\b", compiler_record):
+        raise RuntimeError(f"Bootstrap compiler must be LLVM {VERSION}")
+    if not re.search(r"\bLLD " + re.escape(VERSION) + r"\b", linker_record):
+        raise RuntimeError(f"Bootstrap linker must be LLD {VERSION}")
     flags = [
         f"-DCMAKE_C_COMPILER={cc}", f"-DCMAKE_CXX_COMPILER={cxx}",
         f"-DCMAKE_LINKER={linker}", f"-DCMAKE_AR={ar}", f"-DCMAKE_NM={nm}",
@@ -373,13 +374,13 @@ def clang_settings(host: str, toolbin: Path, jobs: int, thin_jobs: int,
               f"-DCMAKE_EXE_LINKER_FLAGS={link_flags}"]
     # Never use prebuilt TableGen of a different LLVM source version.
     native_tablegens = ("llvm-tblgen", "llvm-min-tblgen", "clang-tblgen")
-    if bootstrap == VERSION and all((toolbin / name).is_file() for name in native_tablegens):
+    if all((toolbin / name).is_file() for name in native_tablegens):
         flags.append(f"-DLLVM_NATIVE_TOOL_DIR={toolbin}")
         tablegen = "matching installed native tools"
     else:
         tablegen = "built from pinned source"
     return flags, {"compiler": compiler_record, "linker": linker_record,
-                   "version": bootstrap, "tablegen": tablegen}
+                   "version": VERSION, "tablegen": tablegen}
 
 
 def main() -> None:
@@ -487,13 +488,17 @@ def main() -> None:
             changed = {str((source / p).resolve()) for p in patch_report["changed_paths"]}
             bridge = str((PROJECT / "bridge.cpp").resolve())
             commands = json.loads((build / "compile_commands.json").read_text(encoding="utf-8"))
-            outputs = list(dict.fromkeys(e["output"] for e in commands
-                if "output" in e and str(Path(e["file"]).resolve()) in changed | {bridge}))
+            # Recent CMake versions can emit absolute outputs. Ninja identifies
+            # these object targets by their paths relative to the build root.
+            outputs = list(dict.fromkeys(
+                os.path.relpath(Path(e["directory"]) / e["output"], build)
+                for e in commands
+                if "output" in e and str(Path(e["file"]).resolve()) in changed | {bridge}
+            ))
             if not outputs:
                 raise RuntimeError("No patched TU preflight targets found")
             save(work / "c-only-preflight-targets.json", outputs)
             print(f"Beginning C-only preflight for {len(outputs)} objects", flush=True)
-            # Ninja accepts relative object paths from compile_commands output.
             invoke(["ninja", "-C", build, "-j", str(args.jobs), "-k", "3", *outputs])
             print("C-only object preflight completed", flush=True)
         invoke(["cmake", "--build", build, "--target", "gdcc_jni_probe",

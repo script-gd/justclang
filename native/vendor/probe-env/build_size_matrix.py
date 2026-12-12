@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Build a single controlled LLVM/Clang/LLD 20.1.8 size-matrix variant.
+"""Build a single controlled LLVM/Clang/LLD 22.1.8 size-matrix variant.
 
 The final JNI library is the only requested build target. LLVM, Clang and
 LLD are built together from the same pinned source release; no installed
-native static archives participate in the link. The installed LLVM 20.1.8
+native static archives participate in the link. The installed LLVM 22.1.8
 tools are only the bootstrap compiler/linker and (if complete) TableGen.
 """
 from __future__ import annotations
@@ -21,12 +21,12 @@ import sys
 import tarfile
 import time
 
-from build_patched_support import VERSION, BASE_URL, invoke, answer, sha_file, patched_sources
+from build_patched_support import (
+    VERSION, answer, fetch_source_archive, invoke, patched_sources, sha_file,
+)
 from measure_source_size import build_flags
 
 
-SOURCE_ASSET = f"llvm-project-{VERSION}.src.tar.xz"
-SOURCE_SHA256 = "6898f963c8e938981e6c4a302e83ec5beb4630147c7311183cf61069af16333d"
 PROJECT = Path(__file__).resolve().parent / "source-size"
 
 
@@ -37,13 +37,7 @@ def save(path: Path, data: dict) -> None:
 
 
 def fetch_source(work: Path) -> tuple[Path, dict]:
-    archive = work / SOURCE_ASSET
-    url = f"{BASE_URL}/{SOURCE_ASSET}"
-    invoke(["curl", "--fail", "--location", "--retry", "3", "--output", archive, url])
-    actual = sha_file(archive)
-    if actual != SOURCE_SHA256:
-        raise RuntimeError(f"Source hash mismatch: {actual} != {SOURCE_SHA256}")
-    print(f"Verified {SOURCE_ASSET} SHA-256 {actual}", flush=True)
+    archive, record = fetch_source_archive(work)
     unpack = work / "source"
     unpack.mkdir()
     with tarfile.open(archive, "r:xz") as tar:
@@ -52,7 +46,7 @@ def fetch_source(work: Path) -> tuple[Path, dict]:
              all((p / part / "CMakeLists.txt").is_file() for part in ("llvm", "clang", "lld"))]
     if len(roots) != 1 or not (roots[0] / "libunwind/include").is_dir():
         raise RuntimeError(f"Unexpected monorepo layout: {roots}")
-    return roots[0], {"asset": SOURCE_ASSET, "url": url, "sha256": actual, "bytes": archive.stat().st_size}
+    return roots[0], record
 
 
 def disk_info(path: Path) -> dict:

@@ -310,10 +310,9 @@ jlong JNICALL memoryAttribute(JNIEnv *env, jclass, jlong id, jint arguments, jin
             if (value < 0 || value > 3) throw std::invalid_argument("Unknown LLVM memory effect");
             return static_cast<llvm::ModRefInfo>(value);
         };
-        auto effects = llvm::MemoryEffects::none()
+        auto effects = llvm::MemoryEffects(access(other))
                            .getWithModRef(llvm::IRMemLocation::ArgMem, access(arguments))
-                           .getWithModRef(llvm::IRMemLocation::InaccessibleMem, access(inaccessible))
-                           .getWithModRef(llvm::IRMemLocation::Other, access(other));
+                           .getWithModRef(llvm::IRMemLocation::InaccessibleMem, access(inaccessible));
         return remember(owner, llvm::Attribute::getWithMemoryEffects(owner, effects));
     });
 }

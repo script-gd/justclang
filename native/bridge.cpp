@@ -255,10 +255,10 @@ int clangCompile(int operation, llvm::ArrayRef<const char *> argv, llvm::raw_ost
     if (!cOnlyArgs(argv.drop_front(), irInput, log)) return 2;
 #endif
     // Do not call Driver::ExecuteCompilation(), driver main, or cc1_main.
-    llvm::IntrusiveRefCntPtr<clang::DiagnosticOptions> driverOptions(new clang::DiagnosticOptions());
-    llvm::IntrusiveRefCntPtr<clang::DiagnosticIDs> ids(new clang::DiagnosticIDs());
-    clang::TextDiagnosticPrinter driverPrinter(log, driverOptions.get());
-    clang::DiagnosticsEngine driverDiags(ids, driverOptions.get(), &driverPrinter, false);
+    clang::DiagnosticOptions driverOptions;
+    clang::TextDiagnosticPrinter driverPrinter(log, driverOptions);
+    clang::DiagnosticsEngine driverDiags(clang::DiagnosticIDs::create(), driverOptions,
+                                         &driverPrinter, false);
     // A physical VFS owns its logical working directory. The default Clang
     // driver VFS would call real chdir() for -working-directory.
     llvm::IntrusiveRefCntPtr<llvm::vfs::FileSystem> fs(
@@ -324,15 +324,12 @@ int clangCompile(int operation, llvm::ArrayRef<const char *> argv, llvm::raw_ost
     // The CLI defaults to intentionally leaking compiler state at process exit.
     invocation->getFrontendOpts().DisableFree = false;
     invocation->getCodeGenOpts().DisableFree = false;
-    clang::CompilerInstance compiler;
-    compiler.setInvocation(invocation);
+    clang::CompilerInstance compiler(std::move(invocation));
     compiler.setVerboseOutputStream(log);
-    compiler.createDiagnostics(
-        *fs, new clang::TextDiagnosticPrinter(log, &compiler.getDiagnosticOpts()));
+    compiler.createVirtualFileSystem(std::move(fs), &driverPrinter);
+    compiler.createDiagnostics(new clang::TextDiagnosticPrinter(log, compiler.getDiagnosticOpts()));
     if (!compiler.hasDiagnostics()) return 1;
-    auto frontendVfs = clang::createVFSFromCompilerInvocation(
-        *invocation, compiler.getDiagnostics(), fs);
-    compiler.createFileManager(std::move(frontendVfs));
+    compiler.createFileManager();
     std::unique_ptr<clang::CodeGenAction> action;
     if (expectedAction == clang::frontend::EmitLLVM)
         action = std::make_unique<clang::EmitLLVMAction>();

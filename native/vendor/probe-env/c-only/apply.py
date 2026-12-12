@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Apply independently selectable C-only ablations to the pinned LLVM 20.1.8 source.
+"""Apply independently selectable C-only ablations to the pinned LLVM 22.1.8 source.
 
 The driver/JNI contract is separately enforced by the bridge. Feature scripts
 must perform real source transformations; a no-change feature fails.

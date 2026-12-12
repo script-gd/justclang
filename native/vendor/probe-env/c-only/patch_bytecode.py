@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""Cut Clang 20.1.8's optional constexpr bytecode VM at build time.
+"""Cut Clang 22.1.8's optional constexpr bytecode VM at build time.
 
 The classic ExprConstant.cpp evaluator remains intact. Its diagnostics still
-inherit interp::State and interp::Frame, whose historical source files live
+inherit interp::State and interp::Frame, whose definitions live
 under ByteCode/. Neither State nor Frame is specific to the optional VM.
-This patch intentionally removes ASTContext's VM ownership, all five dispatch
-sites, the VM-only SourceInfo diagnostic overloads, and 26 VM translation
+This patch intentionally removes ASTContext's VM ownership, all nine dispatch
+sites, the VM-only SourceInfo diagnostic overloads, and 27 VM translation
 units. It does not change evaluation semantics or suppress diagnostics.
 
-Only apply to the pinned upstream llvm-project-20.1.8 source tree. Exact
+Only apply to the pinned upstream llvm-project-22.1.8 source tree. Exact
 anchor checks keep this from silently producing a partial patch.
 """
 from __future__ import annotations
@@ -46,7 +46,7 @@ def apply(root: Path) -> dict:
   if (!InterpContext) {
     InterpContext.reset(new interp::Context(*this));
   }
-  return *InterpContext.get();
+  return *InterpContext;
 }
 
 """)
@@ -54,8 +54,8 @@ def apply(root: Path) -> dict:
     expr = "clang/lib/AST/ExprConstant.cpp"
     edit(expr, '#include "ByteCode/Context.h"\n')
     # Explicit standard headers previously supplied transitively by VM headers.
-    edit(expr, "#include <functional>\n#include <optional>\n",
-         "#include <functional>\n#include <map>\n#include <optional>\n")
+    edit(expr, "#include <limits>\n#include <optional>\n",
+         "#include <limits>\n#include <map>\n#include <optional>\n")
     edit(expr, """    /// Enable the experimental new constant interpreter. If an expression is
     /// not supported by the interpreter, an error is triggered.
     bool EnableNewConstInterp;
@@ -63,12 +63,24 @@ def apply(root: Path) -> dict:
 """)
     edit(expr, "          EnableNewConstInterp(C.getLangOpts().EnableNewConstInterp),\n")
 
-    # Rvalue and general constexpr evaluation dispatch to classic evaluator only.
+    # Retain classic rvalue, lvalue, and general constexpr evaluation.
     edit(expr, """  if (Info.EnableNewConstInterp) {
     if (!Info.Ctx.getInterpContext().evaluateAsRValue(Info, E, Result))
       return false;
     return CheckConstantExpression(Info, E->getExprLoc(), E->getType(), Result,
                                    ConstantExprKind::Normal);
+  }
+
+""")
+    edit(expr, """  if (Info.EnableNewConstInterp) {
+    if (!Info.Ctx.getInterpContext().evaluate(Info, this, Result.Val,
+                                              ConstantExprKind::Normal))
+      return false;
+
+    LV.setFrom(Ctx, Result.Val);
+    return CheckLValueConstantExpression(
+        Info, getExprLoc(), Ctx.getLValueReferenceType(getType()), LV,
+        ConstantExprKind::Normal, CheckedTemps);
   }
 
 """)
@@ -82,13 +94,8 @@ def apply(root: Path) -> dict:
 """)
     # Retain the classic full-expression scope and cleanup semantics exactly.
     edit(expr, """  if (Info.EnableNewConstInterp) {
-    if (!Info.Ctx.getInterpContext().evaluateAsRValue(Info, this, Result.Val))
-      return false;
-  } else {
-""", "  {\n")
-    edit(expr, """  if (Info.EnableNewConstInterp) {
     auto &InterpCtx = const_cast<ASTContext &>(Ctx).getInterpContext();
-    if (!InterpCtx.evaluateAsInitializer(Info, VD, Value))
+    if (!InterpCtx.evaluateAsInitializer(Info, VD, this, Value))
       return false;
 
     return CheckConstantExpression(Info, DeclLoc, DeclTy, Value,
@@ -100,6 +107,28 @@ def apply(root: Path) -> dict:
     Info.Ctx.getInterpContext().isPotentialConstantExpr(Info, FD);
     return Diags.empty();
   }
+
+""")
+    edit(expr, """  if (Info.EnableNewConstInterp) {
+    Info.Ctx.getInterpContext().isPotentialConstantExprUnevaluated(Info, E, FD);
+    return Diags.empty();
+  }
+
+""")
+    edit(expr, """  if (Info.EnableNewConstInterp) {
+    if (!Info.Ctx.getInterpContext().evaluateString(Info, this, StringResult))
+      return std::nullopt;
+    return StringResult;
+  }
+
+""")
+    edit(expr, """  if (Info.EnableNewConstInterp)
+    return Info.Ctx.getInterpContext().evaluateCharRange(Info, SizeExpression,
+                                                         PtrExpression, Result);
+
+""")
+    edit(expr, """  if (Info.EnableNewConstInterp)
+    return Info.Ctx.getInterpContext().evaluateStrlen(Info, this, Result);
 
 """)
 
@@ -141,10 +170,10 @@ def apply(root: Path) -> dict:
     # diagnostic both in driver and direct cc1 invocation; remove the actual
     # language option so even programmatic callers cannot enable the VM.
     edit("clang/include/clang/Basic/LangOptions.def",
-         """BENIGN_LANGOPT(EnableNewConstInterp, 1, 0,
-               "enable the experimental new constant interpreter")
+         """LANGOPT(EnableNewConstInterp, 1, 0, Benign,
+        "enable the experimental new constant interpreter")
 """)
-    edit("clang/include/clang/Driver/Options.td",
+    edit("clang/include/clang/Options/Options.td",
          """def fexperimental_new_constant_interpreter : Flag<["-"], "fexperimental-new-constant-interpreter">, Group<f_Group>,
   HelpText<"Enable the experimental new constant interpreter">,
   Visibility<[ClangOption, CC1Option]>,
@@ -195,7 +224,7 @@ clang_tablegen(Opcodes.inc
     vm_only = [
         "BitcastBuffer", "ByteCodeEmitter", "Compiler", "Context", "Descriptor",
         "Disasm", "EvalEmitter", "Function", "FunctionPointer", "InterpBuiltin",
-        "InterpBuiltinBitCast", "Floating", "EvaluationResult", "DynamicAllocator",
+        "InterpBuiltinBitCast", "Floating", "EvaluationResult", "DynamicAllocator", "InitMap",
         "Interp", "InterpBlock", "InterpFrame", "InterpStack", "InterpState", "Pointer",
         "PrimType", "Program", "Record", "Source", "MemberPointer", "InterpShared",
     ]
@@ -212,8 +241,7 @@ clang_tablegen(Opcodes.inc
     return {
         "patched_paths": sorted(pending),
         "removed_translation_units": [f"clang/lib/AST/ByteCode/{n}.cpp" for n in vm_only],
-        "retained_shared_evaluator_units": ["clang/lib/AST/ByteCode/Frame.cpp",
-                                             "clang/lib/AST/ByteCode/State.cpp",
+        "retained_shared_evaluator_units": ["clang/lib/AST/ByteCode/State.cpp",
                                              "clang/lib/AST/ExprConstant.cpp"],
         "experimental_option": "rejected by Driver and cc1",
     }
@@ -223,6 +251,6 @@ if __name__ == "__main__":
     import json
 
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("root", type=Path, help="LLVM 20.1.8 source root (parent of clang/)")
+    parser.add_argument("root", type=Path, help="LLVM 22.1.8 source root (parent of clang/)")
     args = parser.parse_args()
     print(json.dumps(apply(args.root), indent=2))

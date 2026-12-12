@@ -1,4 +1,4 @@
-"""Small strict source-specialization helpers for pinned LLVM 20.1.8.
+"""Small strict source-specialization helpers for pinned LLVM 22.1.8.
 
 The replacement is a *read* of a constant unsigned static member function,
 not a modification of the underlying LangOptions bitfield declarations, ABI,

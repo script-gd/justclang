@@ -1,7 +1,7 @@
 diff --git a/llvm/lib/Support/Unix/Signals.inc b/llvm/lib/Support/Unix/Signals.inc
 --- a/llvm/lib/Support/Unix/Signals.inc
 +++ b/llvm/lib/Support/Unix/Signals.inc
-@@ -289,6 +289,12 @@
+@@ -293,6 +293,12 @@
  #endif
  
  static void RegisterHandlers() { // Not signal-safe.
@@ -14,7 +14,7 @@ diff --git a/llvm/lib/Support/Unix/Signals.inc b/llvm/lib/Support/Unix/Signals.i
    // The mutex prevents other threads from registering handlers while we're
    // doing it. We also have to protect the handlers and their count because
    // a signal handler could fire while we're registering handlers.
-@@ -880,6 +886,11 @@
+@@ -929,6 +935,11 @@
  /// process, print a stack trace and then exit.
  void llvm::sys::PrintStackTraceOnErrorSignal(StringRef Argv0,
                                               bool DisableCrashReporting) {
@@ -29,7 +29,7 @@ diff --git a/llvm/lib/Support/Unix/Signals.inc b/llvm/lib/Support/Unix/Signals.i
 diff --git a/llvm/lib/Support/Windows/Signals.inc b/llvm/lib/Support/Windows/Signals.inc
 --- a/llvm/lib/Support/Windows/Signals.inc
 +++ b/llvm/lib/Support/Windows/Signals.inc
-@@ -441,6 +441,14 @@
+@@ -383,6 +383,14 @@
  }
  
  static void RegisterHandler() {
@@ -44,7 +44,7 @@ diff --git a/llvm/lib/Support/Windows/Signals.inc b/llvm/lib/Support/Windows/Sig
    // If we cannot load up the APIs (which would be unexpected as they should
    // exist on every version of Windows we support), we will bail out since
    // there would be nothing to report.
-@@ -503,6 +511,11 @@
+@@ -450,6 +458,11 @@
  }
  
  void sys::DisableSystemDialogsOnCrash() {
@@ -56,7 +56,7 @@ diff --git a/llvm/lib/Support/Windows/Signals.inc b/llvm/lib/Support/Windows/Sig
    // Crash to stack trace handler on abort.
    signal(SIGABRT, HandleAbort);
  
-@@ -525,6 +538,11 @@
+@@ -472,6 +485,11 @@
  /// process, print a stack trace and then exit.
  void sys::PrintStackTraceOnErrorSignal(StringRef Argv0,
                                         bool DisableCrashReporting) {
@@ -71,7 +71,7 @@ diff --git a/llvm/lib/Support/Windows/Signals.inc b/llvm/lib/Support/Windows/Sig
 diff --git a/llvm/lib/Support/Unix/Process.inc b/llvm/lib/Support/Unix/Process.inc
 --- a/llvm/lib/Support/Unix/Process.inc
 +++ b/llvm/lib/Support/Unix/Process.inc
-@@ -126,6 +126,11 @@
+@@ -136,6 +136,11 @@
  // their operation. To prevent the disk from filling up, this function
  // does what's necessary to prevent their generation.
  void Process::PreventCoreFiles() {
@@ -86,7 +86,7 @@ diff --git a/llvm/lib/Support/Unix/Process.inc b/llvm/lib/Support/Unix/Process.i
 diff --git a/llvm/lib/Support/Windows/Process.inc b/llvm/lib/Support/Windows/Process.inc
 --- a/llvm/lib/Support/Windows/Process.inc
 +++ b/llvm/lib/Support/Windows/Process.inc
-@@ -99,6 +99,11 @@
+@@ -94,6 +94,11 @@
  // their operation. To prevent the disk from filling up, this configuration
  // item does what's necessary to prevent their generation.
  void Process::PreventCoreFiles() {

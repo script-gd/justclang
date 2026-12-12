@@ -83,7 +83,7 @@ jobs:
           python-version: '3.13'
           architecture: ${{ matrix.architecture }}
 
-      - name: Install the Linux native LLVM 20 bootstrap toolchain
+      - name: Install the Linux native LLVM 22 bootstrap toolchain
         if: runner.os == 'Linux'
         shell: bash
         run: |
@@ -93,13 +93,13 @@ jobs:
           fi
           curl -fsSL --retry 3 https://apt.llvm.org/llvm-snapshot.gpg.key |
             sudo gpg --dearmor --yes -o /usr/share/keyrings/apt-llvm.gpg
-          echo 'deb [signed-by=/usr/share/keyrings/apt-llvm.gpg] https://apt.llvm.org/noble/ llvm-toolchain-noble-20 main' |
-            sudo tee /etc/apt/sources.list.d/llvm-20.list
+          echo 'deb [signed-by=/usr/share/keyrings/apt-llvm.gpg] https://apt.llvm.org/noble/ llvm-toolchain-noble-22 main' |
+            sudo tee /etc/apt/sources.list.d/llvm-22.list
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang-20 lld-20 llvm-20 cmake ninja-build binutils xz-utils
+          sudo apt-get install -y --no-install-recommends clang-22 lld-22 llvm-22 cmake ninja-build binutils xz-utils
           sudo apt-get clean
-          /usr/lib/llvm-20/bin/clang --version
-          /usr/lib/llvm-20/bin/ld.lld --version
+          /usr/lib/llvm-22/bin/clang --version
+          /usr/lib/llvm-22/bin/ld.lld --version
           df -h "$GITHUB_WORKSPACE"
           free -h
 
@@ -118,7 +118,7 @@ jobs:
           print(max(1, min(4, len(os.sched_getaffinity(0)), ram_kib // (3 * 1024**2))))
           PY
           )"
-          python -u native/build.py --host "$NATIVE_HOST" --llvm-bin /usr/lib/llvm-20/bin \
+          python -u native/build.py --host "$NATIVE_HOST" --llvm-bin /usr/lib/llvm-22/bin \
             --work native-work --stage "native-stage/$NATIVE_HOST" --jobs "$jobs" --thinlto-jobs 2 \
             2>&1 | tee native-build.log
 
@@ -128,7 +128,6 @@ jobs:
           arch: ${{ matrix.architecture }}
 
       # The current Visual Studio STL requires Clang >=22 for bootstrap.
-      # The embedded Clang/LLVM/LLD source is pinned separately to 20.1.8.
       - name: Install the Windows native LLVM bootstrap toolchain
         if: runner.os == 'Windows'
         shell: pwsh
@@ -147,18 +146,18 @@ jobs:
           python -u native/build.py --host "$env:NATIVE_HOST" --llvm-bin "$env:LLVM_BUILD_BIN" --work native-work --stage "native-stage/$env:NATIVE_HOST" --jobs "$jobs" --thinlto-jobs 2 2>&1 | Tee-Object -FilePath native-build.log
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Install the macOS native LLVM 20 bootstrap toolchain
+      - name: Install the macOS native LLVM 22 bootstrap toolchain
         if: runner.os == 'macOS'
         uses: mamba-org/setup-micromamba@v3
         with:
-          environment-name: justclang-llvm20
+          environment-name: justclang-llvm22
           create-args: >-
-            clang=20.1.8=default_*
-            clangxx=20.1.8=default_*
-            clangdev=20.1.8=default_*
-            llvmdev=20.1.8
-            llvm-tools=20.1.8
-            lld=20.1.8
+            clang=22.1.8=default_*
+            clangxx=22.1.8=default_*
+            clangdev=22.1.8=default_*
+            llvmdev=22.1.8
+            llvm-tools=22.1.8
+            lld=22.1.8
             cmake
             ninja
             python=3.13
@@ -229,21 +228,21 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.13'
-      - name: Install the resource generator's LLVM 20 tools
+      - name: Install the resource generator's LLVM 22 tools
         shell: bash
         run: |
           set -euxo pipefail
           curl -fsSL --retry 3 https://apt.llvm.org/llvm-snapshot.gpg.key |
             sudo gpg --dearmor --yes -o /usr/share/keyrings/apt-llvm.gpg
-          echo 'deb [signed-by=/usr/share/keyrings/apt-llvm.gpg] https://apt.llvm.org/noble/ llvm-toolchain-noble-20 main' |
-            sudo tee /etc/apt/sources.list.d/llvm-20.list
+          echo 'deb [signed-by=/usr/share/keyrings/apt-llvm.gpg] https://apt.llvm.org/noble/ llvm-toolchain-noble-22 main' |
+            sudo tee /etc/apt/sources.list.d/llvm-22.list
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang-20 lld-20 llvm-20 xz-utils
+          sudo apt-get install -y --no-install-recommends clang-22 lld-22 llvm-22 xz-utils
       - name: Build and validate the shared six-target archive
         shell: bash
         run: |
           set -euxo pipefail
-          python -u resources/build.py --llvm-bin /usr/lib/llvm-20/bin --out resource-stage \
+          python -u resources/build.py --llvm-bin /usr/lib/llvm-22/bin --out resource-stage \
             2>&1 | tee resources-build.log
           test -s resource-stage/resource-summary.json
           test -s resource-stage/resource-manifest.json
