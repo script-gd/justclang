@@ -31,7 +31,7 @@ fi
 system_libcxx="$SDKROOT/usr/lib/libc++.tbd"
 test -f "$apple_headers/__config"
 test -f "$system_libcxx"
-for tool in clang clang++ ld64.lld llvm-ar llvm-ranlib llvm-nm llvm-strip; do
+for tool in clang clang++ ld64.lld llvm-libtool-darwin llvm-ar llvm-ranlib llvm-nm llvm-strip; do
     test -x "$llvm_bin/$tool"
 done
 # Use no-default-config to avoid inadvertently pulling any Conda toolchain
@@ -72,10 +72,12 @@ CPP
     -mmacosx-version-min="$MACOSX_DEPLOYMENT_TARGET" \
     -nostdinc++ -isystem "$apple_headers" -fPIC -Os -DNDEBUG -flto=thin \
     -c macos-bootstrap/check.cpp -o macos-bootstrap/check.o
+# Exercise the same ThinLTO archive and symbol lookup as the LLVM build.
+"$llvm_bin/llvm-libtool-darwin" -static -o macos-bootstrap/libcheck.a macos-bootstrap/check.o
 "$llvm_bin/clang++" --no-default-config -arch "$expected" -isysroot "$SDKROOT" \
     -mmacosx-version-min="$MACOSX_DEPLOYMENT_TARGET" \
     "-fuse-ld=$llvm_bin/ld64.lld" -dynamiclib -flto=thin -Os -nostdlib++ \
-    macos-bootstrap/check.o "$system_libcxx" \
+    -Wl,-u,_gdcc_bootstrap_check macos-bootstrap/libcheck.a "$system_libcxx" \
     -Wl,-dead_strip -o macos-bootstrap/libcheck.dylib
 {
     file macos-bootstrap/check.o macos-bootstrap/libcheck.dylib

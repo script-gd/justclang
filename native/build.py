@@ -349,6 +349,11 @@ def clang_settings(host: str, toolbin: Path, jobs: int, thin_jobs: int,
         link_flags = (f"-fuse-ld={linker} -Wl,--thinlto-jobs={thin_jobs} "
                       "-Wl,--thinlto-cache-policy=cache_size_bytes=1g")
         if mac:
+            # LLVM's UseLibtool.cmake bypasses CMAKE_AR on macOS. Xcode's
+            # libtool may use an older bitcode reader than our ThinLTO producer.
+            libtool = toolbin / "llvm-libtool-darwin"
+            if not re.search(r"\bLLVM version " + re.escape(VERSION) + r"\b", answer([libtool, "-V"])):
+                raise RuntimeError(f"Bootstrap llvm-libtool-darwin must be LLVM {VERSION}")
             sdk = Path(answer(["xcrun", "--sdk", "macosx", "--show-sdk-path"]))
             xcode_cxx = Path(answer(["xcrun", "--sdk", "macosx", "--find", "clang++"]))
             headers = xcode_cxx.parent.parent / "include/c++/v1"
@@ -363,6 +368,7 @@ def clang_settings(host: str, toolbin: Path, jobs: int, thin_jobs: int,
             c_flags += " --no-default-config"
             cxx_flags += f' --no-default-config -nostdinc++ -isystem "{headers}"'
             flags += [
+                f"-DCMAKE_LIBTOOL:FILEPATH={libtool}",
                 f"-DCMAKE_OSX_SYSROOT={sdk}",
                 f"-DCMAKE_OSX_ARCHITECTURES={'x86_64' if arch == 'x64' else 'arm64'}",
                 "-DCMAKE_OSX_DEPLOYMENT_TARGET=11.0",
