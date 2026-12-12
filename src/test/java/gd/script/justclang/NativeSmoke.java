@@ -106,6 +106,23 @@ public final class NativeSmoke {
         });
         Files.writeString(source, sharedSource(target, bundled) + """
                 extern int justclang_ir(int value);
+                extern int enter_O1(int), outside_O1(int);
+                extern int enter_O2(int), outside_O2(int);
+                extern int enter_Os(int), outside_Os(int);
+
+                static int in_scope;
+                static int outside_calls;
+
+                void set_scope(int active) { in_scope = active; }
+                int scoped_external(int value) {
+                    return value + (in_scope ? 2 : ++outside_calls);
+                }
+
+                static int check_scope(int (*enter)(int), int (*outside)(int)) {
+                    outside_calls = 0;
+                    return enter(19) == 42 && outside_calls == 0 &&
+                           outside(19) == 41 && outside_calls == 2;
+                }
 
                 /* JNI's two implicit arguments are unused opaque pointers. */
                 #ifdef _WIN32
@@ -117,6 +134,9 @@ public final class NativeSmoke {
                     if (justclang_ir(41) != 42 || justclang_ir(-2) != 2) {
                         return -1;
                     }
+                    if (!check_scope(enter_O1, outside_O1)) return -2;
+                    if (!check_scope(enter_O2, outside_O2)) return -3;
+                    if (!check_scope(enter_Os, outside_Os)) return -4;
                     return (int) justclang_smoke();
                 }
                 """, StandardCharsets.UTF_8);
@@ -157,6 +177,7 @@ public final class NativeSmoke {
                 target + " static library creation");
 
         var sharedInputs = new ArrayList<>(List.of(object, javaObject, staticLibrary));
+        sharedInputs.addAll(IrStackScopedCallCSESmoke.compileFixtures(tools, target, work, codeGenArgs));
         List<String> sharedFlags = List.of();
         if (!bundled) {
             sharedFlags = switch (target.family()) {

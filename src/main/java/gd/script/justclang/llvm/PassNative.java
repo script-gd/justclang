@@ -18,8 +18,8 @@ final class PassNative {
     static native void runFunction(long function, long expectedModule, Pipeline pipeline);
     static native long linkCopies(long destination, long source);
 
-    // A step is LLVM pipeline text, a Java callback, or a function adaptor's pipeline.
-    record Pipeline(int level, Object[] steps) {}
+    // A step is an OptimizationLevel, LLVM pipeline text, a Java callback, or a function adaptor's pipeline.
+    record Pipeline(Object[] steps) {}
 
     @FunctionalInterface
     interface Callback {

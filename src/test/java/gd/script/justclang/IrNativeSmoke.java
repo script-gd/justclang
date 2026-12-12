@@ -10,7 +10,6 @@ import gd.script.justclang.llvm.ConstantFP;
 import gd.script.justclang.llvm.ConstantInt;
 import gd.script.justclang.llvm.DominatorTree;
 import gd.script.justclang.llvm.Function;
-import gd.script.justclang.llvm.FunctionPassManager;
 import gd.script.justclang.llvm.FunctionType;
 import gd.script.justclang.llvm.GlobalVariable;
 import gd.script.justclang.llvm.IRBuilder;
@@ -61,6 +60,7 @@ final class IrNativeSmoke {
         IrBuilderSmoke.run(clang);
         IrExtendedSmoke.run(clang, work);
         IrJavaPassSmoke.run(clang, work);
+        IrStackScopedCallCSESmoke.run(clang, work);
         FunctionAnalysisSmoke.run(clang);
         IrLocalTransformSmoke.run(clang, work);
         IrCfgTransformSmoke.run(clang);
@@ -625,15 +625,14 @@ final class IrNativeSmoke {
             module.write(before, IrFormat.TEXT);
             String unoptimized = Files.readString(before);
             check(unoptimized.contains("alloca") && unoptimized.contains("phi i32"), "memory and control flow IR");
-            new FunctionPassManager().addPass((current, analyses) -> {
+            module.passManager().addFunctionPass((current, analyses) -> {
                 var replacement = LocalTransform.simplifyInstruction(neutral);
                 check(result.equals(replacement), "Java pass simplified the neutral add");
                 neutral.replaceAllUsesWith(replacement);
                 neutral.eraseFromParent();
+                check(!current.toString().contains("%neutral"), "Java pass removed the redundant instruction");
                 return PreservedAnalyses.preserveCFGAnalyses();
-            }).run(function);
-            check(!module.print().contains("%neutral"), "Java pass removed the redundant instruction");
-            PassBuilder.forModule(module).buildPerModuleDefaultPipeline(OptimizationLevel.O2).run(module);
+            }).addDefaultPipeline(OptimizationLevel.O2).run();
             module.verify();
             Path after = work.resolve("java after optimization.ll");
             module.write(after, IrFormat.TEXT);

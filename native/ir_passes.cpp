@@ -174,8 +174,9 @@ class PipelineBindings {
     JNIEnv *env;
     jclass pipelineClass;
     jclass callbackClass;
+    jclass levelClass;
     jclass stringClass;
-    jfieldID levelField;
+    jfieldID levelCode;
     jfieldID stepsField;
     jmethodID invokeMethod;
 
@@ -195,15 +196,11 @@ class PipelineBindings {
         return id;
     }
 
-    jint level(jobject pipeline) const {
+    template<class AddStep>
+    void readSteps(jobject pipeline, AddStep addStep) const {
         if (!pipeline || !env->IsInstanceOf(pipeline, pipelineClass)) {
             throw std::invalid_argument("An LLVM pass pipeline is required");
         }
-        return env->GetIntField(pipeline, levelField);
-    }
-
-    template<class AddStep>
-    void readSteps(jobject pipeline, AddStep addStep) const {
         if (env->EnsureLocalCapacity(1) != JNI_OK) throw std::bad_alloc();
         auto steps = static_cast<jobjectArray>(env->GetObjectField(pipeline, stepsField));
         checkException();
@@ -226,8 +223,10 @@ class PipelineBindings {
         return Callback(ref, DeleteGlobalRef{env});
     }
 
+    // LLVM's textual aliases can change the builder's vectorization options.
+    // Parse on a copy so later typed pipelines keep their original tuning.
     template<class Manager>
-    void appendNative(llvm::PassBuilder &builder, Manager &manager, jobject step) const {
+    void appendNative(llvm::PassBuilder builder, Manager &manager, jobject step) const {
         if (auto error = builder.parsePassPipeline(manager, utf8(env, static_cast<jstring>(step)))) {
             throw std::invalid_argument(llvm::toString(std::move(error)));
         }
@@ -237,8 +236,9 @@ public:
     explicit PipelineBindings(JNIEnv *environment) : env(environment),
         pipelineClass(findClass("gd/script/justclang/llvm/PassNative$Pipeline")),
         callbackClass(findClass("gd/script/justclang/llvm/PassNative$Callback")),
+        levelClass(findClass("gd/script/justclang/llvm/OptimizationLevel")),
         stringClass(findClass("java/lang/String")),
-        levelField(field(pipelineClass, "level", "I")),
+        levelCode(field(levelClass, "nativeCode", "I")),
         stepsField(field(pipelineClass, "steps", "[Ljava/lang/Object;")),
         invokeMethod(env->GetMethodID(callbackClass, "invoke", "(JJ)I")) {
         checkException();
@@ -247,15 +247,14 @@ public:
     FunctionPipeline readFunction(llvm::PassBuilder &builder, jobject pipeline) const {
         FunctionPipeline plan;
         llvm::FunctionPassManager passes;
-        if (auto optLevel = level(pipeline); optLevel >= 0) {
-            auto opt = optimizationLevel(optLevel);
-            if (opt == llvm::OptimizationLevel::O0) {
-                throw std::invalid_argument("The LLVM function simplification pipeline requires optimization");
-            }
-            passes = builder.buildFunctionSimplificationPipeline(opt, llvm::ThinOrFullLTOPhase::None);
-        }
         readSteps(pipeline, [&](jobject step) {
-            if (env->IsInstanceOf(step, stringClass)) {
+            if (env->IsInstanceOf(step, levelClass)) {
+                auto opt = optimizationLevel(env->GetIntField(step, levelCode));
+                if (opt == llvm::OptimizationLevel::O0) {
+                    throw std::invalid_argument("The LLVM function simplification pipeline requires optimization");
+                }
+                passes.addPass(builder.buildFunctionSimplificationPipeline(opt, llvm::ThinOrFullLTOPhase::None));
+            } else if (env->IsInstanceOf(step, stringClass)) {
                 appendNative(builder, passes, step);
             } else if (env->IsInstanceOf(step, callbackClass)) {
                 flushNativePasses(passes, plan);
@@ -271,14 +270,13 @@ public:
     ModulePipeline readModule(llvm::PassBuilder &builder, jobject pipeline) const {
         ModulePipeline plan;
         llvm::ModulePassManager passes;
-        if (auto optLevel = level(pipeline); optLevel >= 0) {
-            auto opt = optimizationLevel(optLevel);
-            passes = opt == llvm::OptimizationLevel::O0
-                ? builder.buildO0DefaultPipeline(opt)
-                : builder.buildPerModuleDefaultPipeline(opt);
-        }
         readSteps(pipeline, [&](jobject step) {
-            if (env->IsInstanceOf(step, stringClass)) {
+            if (env->IsInstanceOf(step, levelClass)) {
+                auto opt = optimizationLevel(env->GetIntField(step, levelCode));
+                passes.addPass(opt == llvm::OptimizationLevel::O0
+                    ? builder.buildO0DefaultPipeline(opt)
+                    : builder.buildPerModuleDefaultPipeline(opt));
+            } else if (env->IsInstanceOf(step, stringClass)) {
                 appendNative(builder, passes, step);
             } else if (env->IsInstanceOf(step, callbackClass)) {
                 flushNativePasses(passes, plan);

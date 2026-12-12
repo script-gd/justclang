@@ -92,7 +92,7 @@ try (var context = clang.llvmContext();
     ir.setInsertPoint(BasicBlock.create(context, "entry", function));
     ir.createRet(ir.createAdd(function.getArg(0), ConstantInt.get(i32, 1)));
     module.verify();
-    PassBuilder.forModule(module).buildPerModuleDefaultPipeline(OptimizationLevel.O2).run();
+    module.optimize(OptimizationLevel.O2);
     module.write(bitcode, IrFormat.BITCODE);
 }
 ```
@@ -107,7 +107,7 @@ Use the typed CFG instructions, `Use`, and `Cloning` to edit existing modules. F
 
 ## Write an LLVM pass in Java
 
-Implement `FunctionPass` or `ModulePass` and add it alongside native LLVM passes. A module pipeline can also run a function pipeline on each definition.
+Use `module.optimize(level)` to run an LLVM default pipeline in place. To customize it, start with `module.passManager()` and add stages in execution order. The following Java function pass simplifies instructions before LLVM runs its full O2 pipeline.
 
 ```java
 FunctionPass simplify = (function, analyses) -> {
@@ -128,9 +128,16 @@ FunctionPass simplify = (function, analyses) -> {
     return changed ? PreservedAnalyses.preserveCFGAnalyses() : PreservedAnalyses.all();
 };
 
-var functions = new FunctionPassManager().addPass("mem2reg").addPass(simplify);
-new ModulePassManager().addPass(functions).addPass("globaldce").run(module);
+module.passManager()
+        .addFunctionPass(simplify)
+        .addDefaultPipeline(OptimizationLevel.O2)
+        .addPass("verify")
+        .run();
 ```
+
+Use `addPass(modulePass)` for a Java module pass and `addPass("function(mem2reg)")` for LLVM pipeline text. Stages after `addDefaultPipeline` see the optimized IR. Look up functions and instructions again if earlier stages may have removed them.
+
+For a reusable pipeline, create a `ModulePassManager` and call `run(module)` for each input. Adding a `FunctionPassManager` captures its current stages and runs the whole group on each definition before visiting the next one. Its `addSimplificationPipeline(level)` selects LLVM's function simplification pipeline and requires an optimization level above O0.
 
 Use the callback's analysis manager for dominance, post-dominance, loops, alias and Mod/Ref queries, and value tracking. Use `CfgTransform` to split edges, merge blocks, and remove unreachable blocks. Call `analyses.invalidate()` before querying an analysis affected by an in-pass change.
 
@@ -143,7 +150,10 @@ import gd.script.justclang.llvm.passes.StackScopedCallCSEPass;
 import java.util.List;
 
 var calls = new StackScopedCallCSEPass("external_query", List.of("entry", "worker"));
-new ModulePassManager().addPass(calls).addPass("function(instcombine)").run(module);
+module.passManager()
+        .addPass(calls)
+        .addDefaultPipeline(OptimizationLevel.Os)
+        .run();
 ```
 
 The external function must return normally with the same result and no observable effects for equal, defined arguments along the given chain. The pass proves the chain from direct uses of each local frame after the first, then replaces an equivalent call's uses with a dominating call's result. A call from a different parent or an escaped frame address prevents that proof. Run this pass while the relevant caller chain is visible in IR. If the external implementation inspects machine stack frames, preserve those frames through subsequent inlining and tail-call lowering.

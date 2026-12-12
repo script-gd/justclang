@@ -2,10 +2,13 @@ package gd.script.justclang;
 
 import gd.script.justclang.llvm.BasicBlock;
 import gd.script.justclang.llvm.ConstantInt;
+import gd.script.justclang.llvm.Function;
 import gd.script.justclang.llvm.FunctionAnalysisManager;
 import gd.script.justclang.llvm.FunctionPassManager;
+import gd.script.justclang.llvm.LoadInst;
 import gd.script.justclang.llvm.ModulePass;
 import gd.script.justclang.llvm.ModulePassManager;
+import gd.script.justclang.llvm.OptimizationLevel;
 import gd.script.justclang.llvm.PassBuilder;
 import gd.script.justclang.llvm.PreservedAnalyses;
 import gd.script.justclang.llvm.Type;
@@ -25,6 +28,7 @@ final class IrJavaPassSmoke {
 
     static void run(JustClang clang, Path work) throws Exception {
         testMixedPipeline(clang, work);
+        testTypedPipelines(clang, work);
         testAnalysisInvalidation(clang, work);
         testFailureAndLifetime(clang, work);
         System.out.println("JustClang Java LLVM optimization passes OK");
@@ -114,6 +118,91 @@ final class IrJavaPassSmoke {
             check(compile.succeeded() && Files.size(object) > 0,
                     "object generation from Java-optimized IR: " + compile.diagnostics());
         }
+    }
+
+    private static void testTypedPipelines(JustClang clang, Path work) throws Exception {
+        Path input = work.resolve("java-typed-pipeline.ll");
+        Files.writeString(input, """
+                define i32 @fold_return() {
+                entry:
+                  %slot = alloca i32
+                  store i32 17, ptr %slot
+                  %value = load i32, ptr %slot
+                  ret i32 %value
+                }
+                """);
+        try (var context = clang.llvmContext()) {
+            for (var level : List.of(OptimizationLevel.O1, OptimizationLevel.O2, OptimizationLevel.Os)) {
+                try (var module = context.parseModule(input)) {
+                    var order = new ArrayList<String>();
+                    module.passManager()
+                            .addPass((current, analyses) -> {
+                                order.add("module-before");
+                                current.setSourceFileName("java-before.c");
+                                return PreservedAnalyses.none();
+                            })
+                            .addFunctionPass((function, analyses) -> {
+                                order.add(function.getName());
+                                return incrementReturn(function);
+                            })
+                            .addDefaultPipeline(level)
+                            .addPass((current, analyses) -> {
+                                order.add("module-after");
+                                check(current.getSourceFileName().equals("java-before.c"),
+                                        level + " preserves the earlier module pass edit");
+                                checkFoldedReturn(current.getFunction("fold_return"), 42, level.toString());
+                                current.setSourceFileName("java-after.c");
+                                return PreservedAnalyses.none();
+                            })
+                            .run();
+                    check(order.equals(List.of("module-before", "fold_return", "module-after")),
+                            level + " runs typed stages in insertion order");
+                    check(module.getSourceFileName().equals("java-after.c"), level + " keeps the later Java edit");
+                }
+            }
+
+            try (var module = context.parseModule(input)) {
+                expect(NullPointerException.class, () -> module.optimize(null));
+                expect(NullPointerException.class, () -> module.passManager().addDefaultPipeline(null));
+                expect(NullPointerException.class, () -> module.passManager().addFunctionPass(null));
+                module.optimize(OptimizationLevel.O2);
+                checkFoldedReturn(module.getFunction("fold_return"), 17, "module.optimize");
+            }
+
+            try (var module = context.parseModule(input)) {
+                var functions = new FunctionPassManager();
+                expect(IllegalArgumentException.class, () -> functions.addSimplificationPipeline(OptimizationLevel.O0));
+                expect(NullPointerException.class, () -> functions.addSimplificationPipeline(null));
+                functions.addPass((function, analyses) -> incrementReturn(function))
+                        .addSimplificationPipeline(OptimizationLevel.Os);
+                var pipeline = module.passManager().addPass(functions);
+                functions.addPass((function, analyses) -> {
+                    throw new AssertionError("the typed function adaptor must use its pipeline snapshot");
+                });
+                pipeline.run();
+                checkFoldedReturn(module.getFunction("fold_return"), 42, "function simplification");
+            }
+        }
+    }
+
+    private static PreservedAnalyses incrementReturn(Function function) {
+        var ret = function.getEntryBlock().getTerminator();
+        var loaded = ret.getOperand(0);
+        check(loaded instanceof LoadInst, "the Java function pass sees IR before native optimization");
+        try (var builder = function.getContext().createBuilder()) {
+            builder.setInsertPoint(ret);
+            var i32 = Type.getInt32Ty(function.getContext());
+            ret.setOperand(0, builder.createAdd(loaded, ConstantInt.get(i32, 25), "incremented"));
+        }
+        return PreservedAnalyses.preserveCFGAnalyses();
+    }
+
+    private static void checkFoldedReturn(Function function, long expected, String pipeline) {
+        var entry = function.getEntryBlock();
+        check(entry.instructions().size() == 1
+                        && entry.getTerminator().getOperand(0) instanceof ConstantInt value
+                        && value.getSExtValue() == expected,
+                pipeline + " folds the stack access and returns " + expected);
     }
 
     private static void testAnalysisInvalidation(JustClang clang, Path work) throws Exception {

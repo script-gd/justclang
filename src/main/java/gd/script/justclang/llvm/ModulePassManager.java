@@ -8,17 +8,22 @@ import java.util.function.Function;
 /** A reusable description of an LLVM module pass pipeline. */
 public final class ModulePassManager {
     private final Module boundModule;
-    private final int level;
     private final List<Function<Module, Object>> passes = new ArrayList<>();
 
     /** Creates an empty module pipeline. */
     public ModulePassManager() {
-        this(null, PassBuilder.NO_DEFAULT_PIPELINE);
+        this(null);
     }
 
-    ModulePassManager(Module boundModule, int level) {
+    ModulePassManager(Module boundModule) {
         this.boundModule = boundModule;
-        this.level = level;
+    }
+
+    /** Appends LLVM's default module pipeline here, after any previously added passes. */
+    public ModulePassManager addDefaultPipeline(OptimizationLevel level) {
+        Objects.requireNonNull(level, "level");
+        passes.add(module -> level);
+        return this;
     }
 
     /** Appends a pass or subpipeline in LLVM pass pipeline syntax. */
@@ -49,6 +54,11 @@ public final class ModulePassManager {
         return this;
     }
 
+    /** Runs one Java function pass on each definition present at this point in the pipeline. */
+    public ModulePassManager addFunctionPass(FunctionPass pass) {
+        return addPass(new FunctionPassManager().addPass(pass));
+    }
+
     /**
      * Runs this pipeline in place, using fresh LLVM analysis managers. A callback failure
      * stops the pipeline and propagates to the caller. Earlier IR edits remain in place.
@@ -59,10 +69,10 @@ public final class ModulePassManager {
             throw new IllegalArgumentException("The LLVM pass manager is bound to another module");
         }
         Object[] steps = List.copyOf(passes).stream().map(pass -> pass.apply(module)).toArray();
-        PassNative.runModule(id, new PassNative.Pipeline(level, steps));
+        PassNative.runModule(id, new PassNative.Pipeline(steps));
     }
 
-    /** Runs this pipeline on the module supplied to the pass builder. */
+    /** Runs this pipeline on its bound module. */
     public void run() {
         if (boundModule == null) {
             throw new IllegalStateException("An LLVM module is required");

@@ -7,17 +7,25 @@ import java.util.Objects;
 /** A reusable description of an LLVM function pass pipeline. */
 public final class FunctionPassManager {
     private final Module boundModule;
-    private final int level;
     private final List<Object> passes = new ArrayList<>();
 
     /** Creates an empty function pipeline. */
     public FunctionPassManager() {
-        this(null, PassBuilder.NO_DEFAULT_PIPELINE);
+        this(null);
     }
 
-    FunctionPassManager(Module boundModule, int level) {
+    FunctionPassManager(Module boundModule) {
         this.boundModule = boundModule;
-        this.level = level;
+    }
+
+    /** Appends LLVM's function simplification pipeline. It requires a level other than O0. */
+    public FunctionPassManager addSimplificationPipeline(OptimizationLevel level) {
+        Objects.requireNonNull(level, "level");
+        if (level == OptimizationLevel.O0) {
+            throw new IllegalArgumentException("The function simplification pipeline requires optimization");
+        }
+        passes.add(level);
+        return this;
     }
 
     /** Appends a pass or subpipeline in LLVM pass pipeline syntax. */
@@ -39,26 +47,25 @@ public final class FunctionPassManager {
     public void run(Function function) {
         long id = Objects.requireNonNull(function, "function").handle();
         PassNative.runFunction(id, boundModule == null ? 0 : boundModule.handle(),
-                pipeline(function.context(), level, List.copyOf(passes)));
+                pipeline(function.context(), List.copyOf(passes)));
     }
 
     java.util.function.Function<Module, Object> snapshotAdaptor() {
         List<Object> snapshot = List.copyOf(passes);
         Module bound = boundModule;
-        int optimizationLevel = level;
         return module -> {
             if (bound != null && bound.handle() != module.handle()) {
                 throw new IllegalArgumentException("The LLVM function pass manager is bound to another module");
             }
-            return pipeline(module.context(), optimizationLevel, snapshot);
+            return pipeline(module.context(), snapshot);
         };
     }
 
-    private static PassNative.Pipeline pipeline(LLVMContext context, int level, List<Object> snapshot) {
+    private static PassNative.Pipeline pipeline(LLVMContext context, List<Object> snapshot) {
         Object[] steps = snapshot.stream().map(step -> step instanceof FunctionPass pass
                 ? callback(context, pass)
                 : step).toArray();
-        return new PassNative.Pipeline(level, steps);
+        return new PassNative.Pipeline(steps);
     }
 
     private static PassNative.Callback callback(LLVMContext context, FunctionPass pass) {

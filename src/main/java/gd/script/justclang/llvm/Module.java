@@ -68,6 +68,16 @@ public final class Module implements AutoCloseable {
         return NamedMDNode.getOrInsert(this, name);
     }
 
+    /** Creates an empty pipeline bound to this module. Add stages in execution order, then call run(). */
+    public ModulePassManager passManager() {
+        return new ModulePassManager(this);
+    }
+
+    /** Runs LLVM's default per-module pipeline at the requested level, in place. */
+    public void optimize(OptimizationLevel level) {
+        passManager().addDefaultPipeline(level).run();
+    }
+
     /** Throws with LLVM's verifier diagnostics if this module is invalid. */
     public void verify() {
         String diagnostic = PassNative.verifyModule(handle());

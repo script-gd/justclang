@@ -9,7 +9,8 @@ public enum OptimizationLevel {
     Os(4),
     Oz(5);
 
-    final int nativeCode;
+    // Read by the JNI pipeline builder in ir_passes.cpp.
+    private final int nativeCode;
 
     OptimizationLevel(int nativeCode) {
         this.nativeCode = nativeCode;
