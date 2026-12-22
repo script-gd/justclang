@@ -14,11 +14,11 @@ repositories {
 }
 
 dependencies {
-    implementation("com.github.script-gd:justclang:0.2.0")
+    implementation("com.github.script-gd:justclang:0.2.1")
 }
 ```
 
-Use `--enable-native-access=ALL-UNNAMED` when running on the classpath.
+Use `--enable-native-access=ALL-UNNAMED` when running on the classpath. Linux hosts need glibc 2.31 and libstdc++ compatible with Ubuntu 20.04 or later.
 
 ## Compile and link
 
@@ -136,6 +136,8 @@ module.passManager()
 ```
 
 Use `addPass(modulePass)` for a Java module pass and `addPass("function(mem2reg)")` for LLVM pipeline text. Stages after `addDefaultPipeline` see the optimized IR. Look up functions and instructions again if earlier stages may have removed them.
+
+LLVM 22 supports `embed-bitcode` and `fatlto-pre-link` on ELF and COFF targets. On macOS targets JustClang rejects these pipelines with `IllegalArgumentException` before any stage runs. You can continue using the module and run `thinlto-pre-link<O2>` without embedding bitcode.
 
 For a reusable pipeline, create a `ModulePassManager` and call `run(module)` for each input. Adding a `FunctionPassManager` captures its current stages and runs the whole group on each definition before visiting the next one. Its `addSimplificationPipeline(level)` selects LLVM's function simplification pipeline and requires an optimization level above O0.
 

@@ -279,6 +279,10 @@ public final class NativeSmoke {
                     __declspec(dllimport) unsigned long __stdcall GetCurrentProcessId(void);
                     #include "helper.h"
                     __declspec(dllexport) uint32_t justclang_smoke(void) {
+                    #ifdef __aarch64__
+                        char *code = (char *)justclang_smoke;
+                        __builtin___clear_cache(code, code + 4);
+                    #endif
                         return (GetCurrentProcessId() != 0) + (uint32_t) justclang_helper();
                     }
                     """;
@@ -298,6 +302,10 @@ public final class NativeSmoke {
             return """
                     #include <string.h>
                     int main(int argc, char **argv) {
+                    #if defined(_WIN32) && defined(__aarch64__)
+                        char *code = (char *)main;
+                        __builtin___clear_cache(code, code + 4);
+                    #endif
                         return argc < 1 || strlen(argv[0]) == 0;
                     }
                     """;

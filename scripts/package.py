@@ -87,6 +87,8 @@ def load_native(root, host):
     for flag in ("actual_objects_verified", "only_system_dependencies"):
         if meta.get(flag) is not True:
             raise ValueError(f"{host} native artifact lacks {flag} evidence")
+    if host.startswith("linux-") and meta.get("ubuntu_20_04_load_verified") is not True:
+        raise ValueError(f"{host} native artifact lacks Ubuntu 20.04 load verification")
     file = directory / native_name(host, meta["native_lib"])
     size = file.stat().st_size
     sha = digest_file(file)

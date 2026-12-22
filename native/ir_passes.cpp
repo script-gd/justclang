@@ -20,6 +20,7 @@
 #include <llvm/Support/raw_ostream.h>
 #include <llvm/Target/TargetMachine.h>
 #include <llvm/TargetParser/Triple.h>
+#include <llvm/Transforms/IPO/EmbedBitcodePass.h>
 #include <llvm/Transforms/Utils/Cloning.h>
 #include <ios>
 #include <iterator>
@@ -149,6 +150,31 @@ struct DeleteGlobalRef {
 using Callback = std::unique_ptr<_jobject, DeleteGlobalRef>;
 using FunctionPipeline = std::vector<std::variant<llvm::FunctionPassManager, Callback>>;
 using ModulePipeline = std::vector<std::variant<llvm::ModulePassManager, Callback, FunctionPipeline>>;
+
+// LLVM 22 reports unsupported bitcode embedding as a fatal usage error. Inspect
+// the expanded pipeline (including fatlto-pre-link) before any step mutates IR.
+void validateBitcodeEmbedding(const llvm::Module &m, ModulePipeline &plan) {
+    const auto format = m.getTargetTriple().getObjectFormat();
+    const bool supported = format == llvm::Triple::ELF || format == llvm::Triple::COFF;
+    if (supported && !m.getGlobalVariable("llvm.embedded.module", true)) return;
+
+    llvm::raw_null_ostream sink;
+    for (auto &step : plan) {
+        auto *passes = std::get_if<llvm::ModulePassManager>(&step);
+        if (!passes) continue;
+        bool embeds = false;
+        passes->printPipeline(sink, [&](llvm::StringRef name) {
+            if (name == llvm::EmbedBitcodePass::name()) embeds = true;
+            return name;
+        });
+        if (!embeds) continue;
+        if (!supported) {
+            throw std::invalid_argument("embed-bitcode requires an ELF or COFF target, got " +
+                                        m.getTargetTriple().str());
+        }
+        throw std::invalid_argument("embed-bitcode cannot embed a module with llvm.embedded.module");
+    }
+}
 
 template<class Manager, class Plan>
 void flushNativePasses(Manager &passes, Plan &plan) {
@@ -484,7 +510,10 @@ void JNICALL runModule(JNIEnv *env, jclass, jlong id, jobject pipeline) {
         llvm::PassBuilder builder(machine.get());
         Analyses analyses(builder);
         ModulePipeline plan;
-        runIrGuarded([&] { plan = bindings.readModule(builder, pipeline); });
+        runIrGuarded([&] {
+            plan = bindings.readModule(builder, pipeline);
+            validateBitcodeEmbedding(m, plan);
+        });
         for (auto &step : plan) {
             if (auto *passes = std::get_if<llvm::ModulePassManager>(&step)) {
                 runIrGuarded([&] {

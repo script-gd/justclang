@@ -6,7 +6,7 @@ Use JDK 25, Python 3.13, Git, curl, CMake, Ninja, and XZ Utils. Set `JAVA_HOME` 
 
 Build each library on its matching OS and architecture. Host IDs are `linux-x64`, `linux-arm64`, `macos-x64`, `macos-arm64`, `windows-x64`, and `windows-arm64`. Every build embeds LLVM 22.1.8. Use fresh build directories.
 
-**Linux.** Install Clang, LLD, and LLVM tools 22.1.8, plus the system C and C++ development headers.
+**Linux.** Install Clang, LLD, and LLVM tools 22.1.8, plus `dpkg-deb`. The build downloads SHA-256-pinned Ubuntu 20.04 packages into a private sysroot for LLVM and JNI. It checks the finished library’s symbol versions and loads it with the Ubuntu 20.04 dynamic loader before staging it for packaging.
 
 ```sh
 host=linux-x64
@@ -50,7 +50,7 @@ Gather all six host directories under `native-stage/`. Keep each library and its
 ./gradlew check fatJar -PnativeRoot=native-stage \
   -PresourcesZip=resource-stage/resources-shared.zip
 
-jar=build/libs/justclang-0.2.0-all.jar
+jar=build/libs/justclang-0.2.1-all.jar
 ./gradlew packageSmoke -PdistributionJar="$PWD/$jar"
 ```
 

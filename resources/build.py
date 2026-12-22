@@ -375,6 +375,17 @@ def build(args: argparse.Namespace, stage: Path) -> None:
         if not args.shared_only:
             profiles[key]["executable_link_args"] = build_executable(
                 target, directory, zig, clang, llvm_bin, resource_dir, seed, triple, policy, prefix, host)
+        if key == "windows-arm64":
+            # Zig 0.15.2's compiler_rt.lib lacks Clang's __clear_cache libcall.
+            # A separate archive lets a caller supply its own definition.
+            obj = directory / "clear_cache.obj"
+            lib = directory / "pack/runtime/justclang-builtins.lib"
+            independent_compile(clang, resource_dir, prefix, HERE / "windows_arm64_clear_cache.c",
+                                obj, directory, os.environ.copy(), [])
+            subprocess.run([llvm_bin / "llvm-lib", f"/out:{lib}", obj.name], cwd=directory, check=True)
+            for kind in ("shared_link_args", "executable_link_args"):
+                if kind in profiles[key]:
+                    profiles[key][kind].append("{target_root}/runtime/" + lib.name)
     published_notices = out / "licenses"
     published_notices.mkdir(exist_ok=True)
     for name, content in notices.items():

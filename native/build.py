@@ -37,6 +37,7 @@ from build_patched_support import (
 from build_size_matrix import disk_info, save
 from audit_native_size import read_sections
 from setup_matrix_tools import host_check, native_binary
+import focal
 
 FEATURES = ("bytecode", "targets", "offload", "parallel", "objc", "cxx")
 JNI_EXPORTS = {"JNI_OnLoad", "Java_gd_script_justclang_NativeBridge_run"}
@@ -251,6 +252,15 @@ def dependency_audit(library: Path, host: str, toolbin: Path) -> dict:
                    "ld-linux-x86-64.so.2", "ld-linux-aarch64.so.1", "libpthread.so.0",
                    "librt.so.1", "libdl.so.2"}
         bad = [d for d in deps if d not in allowed]
+        versions = answer([toolbin / "llvm-readelf", "--version-info", library])
+        limits = {"GLIBC": (2, 31), "GLIBCXX": (3, 4, 28), "CXXABI": (1, 3, 12)}
+        required = re.findall(r"Name:\s+(GLIBC|GLIBCXX|CXXABI)_([0-9.]+)", versions)
+        if not any(name == "GLIBC" for name, _ in required):
+            raise RuntimeError("Missing glibc symbol version requirements")
+        for name, version in required:
+            if tuple(map(int, version.split("."))) > limits[name]:
+                raise RuntimeError(f"{name}_{version} is newer than Ubuntu 20.04")
+        reports["required_versions"] = sorted({f"{name}_{v}" for name, v in required})
         ldd = answer(["ldd", library])
         reports.update(dynamic=report, ldd=ldd)
         if "not found" in ldd:
@@ -299,7 +309,7 @@ def dependency_audit(library: Path, host: str, toolbin: Path) -> dict:
 
 
 def clang_settings(host: str, toolbin: Path, jobs: int, thin_jobs: int,
-                   c_only: bool = False) -> tuple[list[str], dict]:
+                   c_only: bool = False, sysroot: Path | None = None) -> tuple[list[str], dict]:
     os_name, arch = host.split("-")
     win, mac = os_name == "windows", os_name == "macos"
     suffix = ".exe" if win else ""
@@ -344,6 +354,11 @@ def clang_settings(host: str, toolbin: Path, jobs: int, thin_jobs: int,
     else:
         flags += [f"-DCMAKE_RANLIB={ranlib}", "-DLLVM_USE_LINKER=lld"]
         c_flags = embedded_flags
+        if os_name == "linux":
+            if sysroot is None:
+                raise ValueError("The Ubuntu 20.04 sysroot is required on Linux")
+            flags.append(f"-DCMAKE_SYSROOT={sysroot}")
+            c_flags += f' --no-default-config --gcc-toolchain="{sysroot}/usr"'
         cxx_flags = c_flags
         # CMake project() tests compiler before LLVM_USE_LINKER applies.
         link_flags = (f"-fuse-ld={linker} -Wl,--thinlto-jobs={thin_jobs} "
@@ -427,9 +442,10 @@ def main() -> None:
     save(metadata_path, metadata)
     start = time.monotonic()
     try:
+        sysroot = focal.prepare(args.host, work) if os_name == "linux" else None
         tool_flags, compiler_info = clang_settings(
             args.host, toolbin, args.jobs, args.thinlto_jobs,
-            c_only=True)
+            c_only=True, sysroot=sysroot)
         metadata["bootstrap"] = compiler_info
         source, source_record = fetch_source_native(work, win, args.source_archive)
         if win:
@@ -527,6 +543,9 @@ def main() -> None:
                     "--strip-unneeded", staged])
         native_binary(staged, args.host)
         deps = dependency_audit(staged, args.host, toolbin)
+        if sysroot is not None:
+            focal.check_load(args.host, sysroot, toolbin, staged)
+            metadata["ubuntu_20_04_load_verified"] = True
         licenses = stage / "licenses"
         licenses.mkdir()
         for project in ("llvm", "clang", "lld"):

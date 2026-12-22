@@ -29,9 +29,37 @@ final class IrJavaPassSmoke {
     static void run(JustClang clang, Path work) throws Exception {
         testMixedPipeline(clang, work);
         testTypedPipelines(clang, work);
+        testBitcodeEmbedding(clang);
         testAnalysisInvalidation(clang, work);
         testFailureAndLifetime(clang, work);
         System.out.println("JustClang Java LLVM optimization passes OK");
+    }
+
+    private static void testBitcodeEmbedding(JustClang clang) throws Exception {
+        String embed = "embed-bitcode<thinlto;emit-summary>";
+        try (var context = clang.llvmContext()) {
+            for (var target : List.of(Target.MACOS_X64, Target.MACOS_ARM64)) {
+                try (var module = context.createModule("mach-o", target)) {
+                    for (var text : List.of(embed, "module(verify," + embed + ")",
+                            "fatlto-pre-link<O1;thinlto;emit-summary>")) {
+                        var pipeline = module.passManager().addPass((current, analyses) -> {
+                            throw new AssertionError("Invalid pipeline ran a Java pass");
+                        }).addPass(text);
+                        var error = expect(IllegalArgumentException.class, pipeline::run);
+                        check(error.getMessage().contains("embed-bitcode"), "diagnose unsupported embedding");
+                    }
+                    module.passManager().addPass("thinlto-pre-link<O1>").run();
+                    module.verify();
+                }
+            }
+            for (var target : List.of(Target.LINUX_X64, Target.WINDOWS_ARM64)) {
+                try (var module = context.createModule("supported", target)) {
+                    module.passManager().addPass(embed).run();
+                    check(module.getGlobalVariable("llvm.embedded.object") != null, "embedded bitcode on " + target);
+                    module.verify();
+                }
+            }
+        }
     }
 
     private static void testMixedPipeline(JustClang clang, Path work) throws Exception {

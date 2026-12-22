@@ -1,6 +1,6 @@
 # Cross-compilation resources
 
-Use a native Python 3.12 or later and the stock Clang, LLD, and llvm-readobj
+Use a native Python 3.12 or later and the stock Clang, LLD, llvm-readobj, and llvm-lib
 tools from LLVM 22.1.8. One host can generate resources for all six targets.
 
 ```sh
@@ -30,6 +30,8 @@ executable startup resources.
 | `linux-x64`, `linux-arm64` | GNU, glibc 2.17 | ELF |
 | `windows-x64`, `windows-arm64` | MinGW ABI, Windows 10 UCRT | COFF |
 | `macos-x64`, `macos-arm64` | macOS 11 | Mach-O |
+
+The Windows ARM64 profiles include a separate archive for Clang’s `__clear_cache` libcall. Both shared libraries and executables can use it to call `FlushInstructionCache` from Kernel32.
 
 ## Outputs
 
