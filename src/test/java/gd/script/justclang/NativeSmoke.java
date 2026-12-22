@@ -207,6 +207,7 @@ public final class NativeSmoke {
         check(tools.emitLlvmIr(new CompileRequest(target, program, programBitcode, executableCompileFlags),
                 IrFormat.BITCODE), target + " executable bitcode generation");
         checkBitcode(programBitcode);
+        testThinLto(tools, target, program, executableCompileFlags, work);
         check(tools.compileLlvmIr(new CompileRequest(target, programBitcode, programObject, List.of("-O1"))),
                 target + " bitcode object compilation");
 
@@ -336,6 +337,35 @@ public final class NativeSmoke {
                 ...
                 """, StandardCharsets.UTF_8);
         return stub;
+    }
+
+    private static void testThinLto(JustClang tools, Target target, Path source, List<String> flags, Path work)
+            throws IOException {
+        Path bitcode = work.resolve("thin.bc");
+        Path object = work.resolve("thin.o");
+        var thinFlags = new ArrayList<>(flags);
+        thinFlags.add("-flto=thin");
+        checkRecoverableFailure(tools.compile(new CompileRequest(target, source, object, thinFlags)),
+                "ThinLTO on C object output");
+        checkRecoverableFailure(tools.emitLlvmIr(new CompileRequest(target, source, work.resolve("thin.ll"), thinFlags)),
+                "ThinLTO on textual IR output");
+        for (var disallowed : List.of(List.of("-flto"), List.of("-flto=full"), List.of("-Xclang", "-flto-unit"))) {
+            checkRecoverableFailure(tools.emitLlvmIr(new CompileRequest(target, source, bitcode, disallowed),
+                    IrFormat.BITCODE), "unsupported bitcode options " + disallowed);
+        }
+        check(tools.emitLlvmIr(new CompileRequest(target, source, bitcode, thinFlags), IrFormat.BITCODE),
+                target + " ThinLTO bitcode generation");
+        checkBitcode(bitcode);
+        try (var context = tools.llvmContext(); var module = context.parseModule(bitcode)) {
+            module.verify();
+            if (module.getModuleFlag("EnableSplitLTOUnit") == null || module.getModuleFlag("ThinLTO") != null) {
+                throw new AssertionError("Expected Clang ThinLTO module flags for " + target);
+            }
+        }
+        checkRecoverableFailure(tools.compileLlvmIr(new CompileRequest(target, bitcode, object, List.of("-flto=thin"))),
+                "ThinLTO on IR object output");
+        check(tools.compileLlvmIr(new CompileRequest(target, bitcode, object, List.of("-O1"))),
+                target + " object compilation from ThinLTO bitcode");
     }
 
     private static void checkBitcode(Path path) throws IOException {

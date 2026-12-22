@@ -275,10 +275,15 @@ int clangCompile(int operation, llvm::ArrayRef<const char *> argv, llvm::raw_ost
     if (cc1.empty() || llvm::StringRef(cc1.front()) != "-cc1") {
         log << "Expected integrated Clang frontend job\n"; return 2;
     }
+    // Clang adds -flto-unit alongside -flto=thin. Only allow this pair
+    // when the driver selected ThinLTO for explicit bitcode emission.
+    const bool thinBitcode = operation == EmitLlvmBitcode &&
+                             driver.getLTOMode() == clang::driver::LTOK_Thin;
     // Passes and plugins can change process state. Reject compiler-side
     // backend option injection and loading extra code into the JVM.
     for (const char *arg : cc1) {
         llvm::StringRef s(arg);
+        if (thinBitcode && (s == "-flto=thin" || s == "-flto-unit")) continue;
         if (s == "-mllvm" || s == "-load" || s == "-plugin" || s == "-add-plugin" ||
             s.starts_with("-fpass-plugin=") || s.starts_with("-flto")) {
             log << "Unsupported global/plugin/LTO option: " << s << '\n'; return 2;

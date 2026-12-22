@@ -14,7 +14,7 @@ repositories {
 }
 
 dependencies {
-    implementation("com.github.script-gd:justclang:0.2.1")
+    implementation("com.github.script-gd:justclang:0.2.2")
 }
 ```
 
@@ -51,6 +51,8 @@ Use `createArchive` for static libraries and `OutputKind.EXECUTABLE` for executa
 ## Compile through LLVM IR
 
 `emitLlvmIr` compiles a C source or header as a translation unit to textual LLVM IR. Pass `IrFormat.BITCODE` for binary bitcode. `compileLlvmIr` accepts either format and emits a native object. Use the same target and ABI options for both stages.
+
+To include a ThinLTO summary, add `-flto=thin` to the arguments of `emitLlvmIr(request, IrFormat.BITCODE)`. This works on all six targets, including macOS. Omit the flag when emitting text or compiling bitcode to an object.
 
 For example, if `client.c` includes `api.h` and `api.c` defines the functions it declares, compile the client through IR and link both objects.
 

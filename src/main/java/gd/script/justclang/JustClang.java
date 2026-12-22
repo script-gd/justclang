@@ -130,7 +130,10 @@ public final class JustClang {
         return emitLlvmIr(request, IrFormat.TEXT);
     }
 
-    /** Compiles one C source or header as a translation unit and writes LLVM IR in the selected format. */
+    /**
+     * Compiles one C source or header as a translation unit and writes LLVM IR in the selected format.
+     * With {@link IrFormat#BITCODE}, pass {@code -flto=thin} to include a ThinLTO summary.
+     */
     public ToolResult emitLlvmIr(CompileRequest request, IrFormat format) throws IOException {
         var mode = switch (Objects.requireNonNull(format, "format")) {
             case TEXT -> CompileMode.C_IR;
