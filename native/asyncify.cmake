@@ -27,8 +27,9 @@ else()
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     # Optimize only this small, closed set of objects together. Keep the LLVM
     # graph on ThinLTO and retain synchronous C++ exception handling.
+    # Whole-program vtables require split LTO units across the entire link.
     target_compile_options(justclang_asyncify PRIVATE
-      -flto=full -fwhole-program-vtables -fno-semantic-interposition
+      -flto=full -fno-semantic-interposition
       -fno-asynchronous-unwind-tables -fno-unwind-tables)
   endif()
   target_compile_options(justclang_asyncify PRIVATE -fexceptions -fno-rtti -Oz)
