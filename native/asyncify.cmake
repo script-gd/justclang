@@ -24,6 +24,13 @@ if(WIN32)
   target_compile_definitions(justclang_asyncify PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
   target_compile_options(justclang_asyncify PRIVATE /EHsc /GR- /clang:-Oz)
 else()
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    # Optimize only this small, closed set of objects together. Keep the LLVM
+    # graph on ThinLTO and retain synchronous C++ exception handling.
+    target_compile_options(justclang_asyncify PRIVATE
+      -flto=full -fwhole-program-vtables -fno-semantic-interposition
+      -fno-asynchronous-unwind-tables -fno-unwind-tables)
+  endif()
   target_compile_options(justclang_asyncify PRIVATE -fexceptions -fno-rtti -Oz)
 endif()
 target_sources(gdcc_jni_probe PRIVATE $<TARGET_OBJECTS:justclang_asyncify>)

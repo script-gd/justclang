@@ -93,6 +93,17 @@ def prepare(work: Path, windows: bool, sha_file, archive=None) -> Path:
                 entry.name = path
                 source.extract(entry, root, filter="data")
     specialize_passes(root / "src/passes/pass.cpp")
+    # COFF resolves references before dropping unused functions. Keep the
+    # operation name in the two debug paths that otherwise need the WAT printer.
+    for file, expression, replacement in (
+        ("wasm/wasm.cpp", "std::cout << *this", "std::cout << getExpressionName(this)"),
+        ("ir/intrinsics.cpp", '<< "): " << *call;', '<< "): " << getExpressionName(call);'),
+    ):
+        path = root / "src" / file
+        source = path.read_text(encoding="utf-8")
+        if source.count(expression) != 1:
+            raise RuntimeError(f"Unexpected expression printer in {file}")
+        path.write_text(source.replace(expression, replacement), encoding="utf-8", newline="\n")
     # Capture messages per call without redirecting stderr for the entire JVM.
     for file in ("passes/Asyncify.cpp", "wasm/wasm-binary.cpp"):
         path = root / "src" / file
