@@ -43,6 +43,10 @@ public final class NativeSmoke {
             IrNativeSmoke.testCore(tools, work);
             checkSignals(beforeRecovery, "diagnostic recovery");
             for (Target target : Target.values()) {
+                if (target.isWasm()) {
+                    WasmSmoke.test(tools, target, bundled, Files.createDirectory(work.resolve(target.id())));
+                    continue;
+                }
                 if (!bundled && target != host) {
                     continue;
                 }
@@ -103,6 +107,7 @@ public final class NativeSmoke {
             case LINUX -> "libshared.so";
             case MACOS -> "libshared.dylib";
             case WINDOWS -> "shared.dll";
+            case WASM -> throw new AssertionError(target);
         });
         Files.writeString(source, sharedSource(target, bundled) + """
                 extern int justclang_ir(int value);
@@ -192,6 +197,7 @@ public final class NativeSmoke {
                     yield List.of();
                 }
                 case WINDOWS -> List.of("/noentry", "/nodefaultlib");
+                case WASM -> throw new AssertionError(target);
             };
         }
         check(tools.link(new LinkRequest(target, OutputKind.SHARED_LIBRARY, shared, sharedInputs, sharedFlags)),
@@ -221,6 +227,7 @@ public final class NativeSmoke {
                     yield List.of();
                 }
                 case WINDOWS -> List.of("/entry:justclang_start", "/subsystem:console", "/nodefaultlib");
+                case WASM -> throw new AssertionError(target);
             };
         }
         check(tools.link(new LinkRequest(target, OutputKind.EXECUTABLE, executable,
@@ -323,6 +330,7 @@ public final class NativeSmoke {
                     }
                     """;
             case MACOS -> "int main(void) { return 0; }\n";
+            case WASM -> throw new AssertionError(target);
             case WINDOWS -> "int justclang_start(void) { return 0; }\n";
         };
     }
@@ -386,6 +394,7 @@ public final class NativeSmoke {
                     && Short.toUnsignedInt(bytes.getShort(18)) == (target.isArm64() ? 183 : 62);
             case MACOS -> bytes.getInt(0) == 0xfeedfacf
                     && bytes.getInt(4) == (target.isArm64() ? 0x0100000c : 0x01000007);
+            case WASM -> bytes.getInt(0) == 0x6d736100 && bytes.getInt(4) == 1;
             case WINDOWS -> {
                 int peOffset = bytes.getInt(0x3c);
                 yield Short.toUnsignedInt(bytes.getShort(0)) == 0x5a4d

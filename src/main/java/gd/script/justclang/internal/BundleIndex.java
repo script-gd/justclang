@@ -152,7 +152,8 @@ final class BundleIndex {
                 default -> throw error("unknown resource index entry at line " + (i + 1));
             }
         }
-        if (!clang || includes.size() != Target.values().length || runtimes.size() != includes.size()
+        if (!clang || includes.size() != java.util.Arrays.stream(Target.values()).filter(t -> !t.isWasm()).count()
+                || !runtimes.equals(includes.keySet())
                 || total != resource.payload().size() || !used.equals(blobs.keySet())
                 || (!profiles.isEmpty() && !profiles.keySet().equals(includes.keySet()))) {
             throw error("resource index does not describe the complete target pack");
@@ -226,7 +227,7 @@ final class BundleIndex {
 
     private static Target target(String value) throws IOException {
         for (Target target : Target.values()) {
-            if (target.id().equals(value)) {
+            if (!target.isWasm() && target.id().equals(value)) {
                 return target;
             }
         }

@@ -1,6 +1,7 @@
 package gd.script.justclang;
 
 import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.EnumMap;
@@ -109,6 +110,7 @@ public final class JustClang {
             case LINUX -> "gnu";
             case MACOS -> "darwin";
             case WINDOWS -> "link";
+            case WASM -> "wasm";
         };
         if (resources.linkerFlavor() != null && !expectedFlavor.equals(resources.linkerFlavor())) {
             throw new IOException("Bundled linker dialect does not match target " + target.id());
@@ -224,6 +226,32 @@ public final class JustClang {
         return path.toString().replace(path.getFileSystem().getSeparator(), "/");
     }
 
+    /**
+     * Instruments a linked Wasm module in memory. The input is unchanged.
+     * Use trusted compiler output. Debug and producer sections are stripped after selection.
+     * @throws IllegalArgumentException if Binaryen rejects this input or configuration
+     */
+    public byte[] asyncify(byte[] module, AsyncifyOptions options) {
+        Objects.requireNonNull(module, "module");
+        var diagnostics = new String[1];
+        byte[] output = NativeBridge.asyncify(module, options.arguments(), diagnostics);
+        if (output == null) throw new IllegalArgumentException(diagnostics[0]);
+        return output;
+    }
+
+    /** Transforms a linked module and reports warnings and recoverable errors through ToolResult. */
+    public ToolResult asyncify(AsyncifyRequest request) throws IOException {
+        Objects.requireNonNull(request, "request");
+        if (Files.exists(request.output()) && Files.isSameFile(request.input(), request.output())) {
+            throw new IllegalArgumentException("Asyncify input and output refer to the same file");
+        }
+        var diagnostics = new String[1];
+        byte[] output = NativeBridge.asyncify(Files.readAllBytes(request.input()),
+                request.options().arguments(), diagnostics);
+        if (output != null) Files.write(request.output(), output);
+        return new ToolResult(output == null ? 1 : 0, true, diagnostics[0]);
+    }
+
     /** Creates a static library in the target's archive format. */
     public ToolResult createArchive(ArchiveRequest request) {
         Objects.requireNonNull(request, "request");
@@ -236,6 +264,7 @@ public final class JustClang {
             case LINUX -> "gnu";
             case MACOS -> "darwin";
             case WINDOWS -> "coff";
+            case WASM -> "wasm";
         };
         return invoke(ARCHIVE, arguments, format);
     }
@@ -249,6 +278,7 @@ public final class JustClang {
             case LINUX -> "ld.lld";
             case MACOS -> "ld64.lld";
             case WINDOWS -> "lld-link";
+            case WASM -> "wasm-ld";
         };
         var args = new ArrayList<String>(arguments.size() + 2);
         args.add(driver);
@@ -314,6 +344,14 @@ public final class JustClang {
         } else {
             addCResourceArguments(args, paths);
         }
+        if (request.target().isWasm()) {
+            if (mode != CompileMode.IR_OBJECT && request.target() == Target.WASM32) {
+                args.add("-ffreestanding");
+            }
+            if (request.target() == Target.WASM32_EMSCRIPTEN) {
+                args.addAll(List.of("-fPIC", "-mbulk-memory"));
+            }
+        }
         args.addAll(request.arguments());
         String triple = bundled ? profile.clangTarget() : request.target().triple();
         args.addAll(List.of("-target", triple, "-x", mode.language));
@@ -369,6 +407,14 @@ public final class JustClang {
                     args.addAll(List.of("-dylib", "-install_name", "@rpath/" + request.output().getFileName()));
                 }
                 args.addAll(List.of("-adhoc_codesign", "-o", output));
+            }
+            case WASM -> {
+                if (shared) args.addAll(List.of("--shared", "--experimental-pic"));
+                if (request.arguments().stream().noneMatch(arg -> arg.equals("-e") || arg.equals("--entry")
+                        || arg.startsWith("--entry=") || arg.equals("--no-entry"))) {
+                    args.add("--no-entry");
+                }
+                args.addAll(List.of("-o", output));
             }
             case WINDOWS -> {
                 args.add(target.isArm64() ? "/machine:arm64" : "/machine:x64");

@@ -65,6 +65,8 @@ public final class ApiSmoke {
                         "ELF shared output");
                 case MACOS -> check(link.contains("-dylib") && link.contains(output.toString()),
                         "Mach-O shared output");
+                case WASM -> check(link.containsAll(List.of("--no-entry", "--shared",
+                        "--experimental-pic", output.toString())), "Wasm side module");
                 case WINDOWS -> check(link.contains("/dll") && link.contains("/out:" + output),
                         "COFF shared output");
             }
@@ -74,6 +76,13 @@ public final class ApiSmoke {
         expectIllegalArgument(() -> new ArchiveRequest(Target.LINUX_X64, object, List.of(object)));
         expectIllegalArgument(() -> Configuration.builder().useBundledNative(false).build());
         checkInProcessLinkOptions(root.resolve("binary"), object);
+        expectIllegalArgument(() -> new AsyncifyRequest(object, object));
+        expectIllegalArgument(() -> AsyncifyOptions.builder().addFunction("@names"));
+        expectIllegalArgument(() -> AsyncifyOptions.builder().onlyFunction("f").addFunction("g").build());
+        expectIllegalArgument(() -> AsyncifyOptions.builder().ignoreImports(true).addImport("env.f").build());
+        var entry = JustClang.linkArguments(new LinkRequest(Target.WASM32, OutputKind.EXECUTABLE,
+                root.resolve("test.wasm"), List.of(object), List.of("--entry=start")), paths);
+        check(!entry.contains("--no-entry") && entry.contains("--entry=start"), "Wasm explicit entry");
         System.out.println("JUSTCLANG_API_SMOKE_OK");
     }
 

@@ -72,9 +72,11 @@ public:
 
 std::unique_ptr<llvm::TargetMachine> createTargetMachine(const llvm::Triple &triple) {
     if (triple.empty()) return {};
-    if ((triple.getArch() != llvm::Triple::x86_64 &&
-         triple.getArch() != llvm::Triple::aarch64) ||
-        !(triple.isOSLinux() || triple.isMacOSX() || triple.isOSWindows())) {
+    const bool wasm = triple.getArch() == llvm::Triple::wasm32 && triple.isOSBinFormatWasm();
+    const bool desktop = (triple.getArch() == llvm::Triple::x86_64 ||
+                          triple.getArch() == llvm::Triple::aarch64) &&
+                         (triple.isOSLinux() || triple.isMacOSX() || triple.isOSWindows());
+    if (!desktop && !wasm) {
         throw std::invalid_argument("Unsupported LLVM module target: " + triple.str());
     }
     initializeTargetsOnce();

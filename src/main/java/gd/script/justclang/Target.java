@@ -10,9 +10,13 @@ public enum Target {
     MACOS_X64("macos-x64", "x86_64-apple-macosx11.0.0", Family.MACOS),
     MACOS_ARM64("macos-arm64", "arm64-apple-macosx11.0.0", Family.MACOS),
     WINDOWS_X64("windows-x64", "x86_64-w64-windows-gnu", Family.WINDOWS),
-    WINDOWS_ARM64("windows-arm64", "aarch64-w64-windows-gnu", Family.WINDOWS);
+    WINDOWS_ARM64("windows-arm64", "aarch64-w64-windows-gnu", Family.WINDOWS),
+    /** Freestanding wasm32 module without a host OS or a C runtime. */
+    WASM32("wasm32", "wasm32-unknown-unknown", Family.WASM),
+    /** Browser ABI for linking against an Emscripten host. */
+    WASM32_EMSCRIPTEN("wasm32-emscripten", "wasm32-unknown-emscripten", Family.WASM);
 
-    public enum Family { LINUX, MACOS, WINDOWS }
+    public enum Family { LINUX, MACOS, WINDOWS, WASM }
 
     private final String id;
     private final String triple;
@@ -29,6 +33,9 @@ public enum Target {
     public String triple() { return triple; }
 
     public Family family() { return family; }
+
+    /** WebAssembly targets are cross-compilation only. */
+    public boolean isWasm() { return family == Family.WASM; }
 
     public boolean isArm64() {
         return this == LINUX_ARM64 || this == MACOS_ARM64 || this == WINDOWS_ARM64;

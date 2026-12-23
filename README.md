@@ -1,6 +1,6 @@
 # JustClang
 
-Compile C, create static archives, and link native libraries and executables in a Java 25 process. JustClang embeds LLVM, Clang and LLD 22.1.8. Linux, macOS, and Windows are supported on x64 and ARM64, with cross-compilation between all six targets.
+Compile C, create static archives, and link native libraries and executables in a Java 25 process. JustClang embeds LLVM, Clang and LLD 22.1.8. Linux, macOS, and Windows are supported on x64 and ARM64, with cross-compilation between all six desktop targets and to wasm32.
 
 ## Install
 
@@ -48,11 +48,70 @@ if (!link.succeeded()) {
 
 Use `createArchive` for static libraries and `OutputKind.EXECUTABLE` for executables. Requests accept compiler and linker options. `Configuration` selects the JNI library and extraction cache, and `Toolchain` sets target headers, sysroots, and library paths.
 
+## Compile for the browser
+
+The WebAssembly API is available in builds from this branch. Compile a freestanding
+module with the same requests used for desktop targets. For example, save
+`int answer(void) { return 42; }` in `answer.c` and run the following Java code.
+
+```java
+var clang = JustClang.open();
+var object = Path.of("answer.o");
+var wasm = Path.of("answer.wasm");
+var compile = clang.compile(new CompileRequest(Target.WASM32, Path.of("answer.c"), object,
+        List.of("-Oz")));
+if (!compile.succeeded()) throw new IllegalStateException(compile.diagnostics());
+var link = clang.link(new LinkRequest(Target.WASM32, OutputKind.EXECUTABLE, wasm,
+        List.of(object), List.of("--export=answer")));
+if (!link.succeeded()) throw new IllegalStateException(link.diagnostics());
+```
+
+Serve the file over HTTP and load it in a browser.
+
+```js
+const bytes = await (await fetch("answer.wasm")).arrayBuffer();
+const { instance } = await WebAssembly.instantiate(bytes);
+console.log(instance.exports.answer()); // 42
+```
+
+- `WASM32` uses `wasm32-unknown-unknown`, freestanding C and Clang's built-in headers.
+  Executable links default to `--no-entry`. Supply `--entry=name` for a start function.
+- `WASM32_EMSCRIPTEN` uses `wasm32-unknown-emscripten`, PIC and bulk memory.
+  `SHARED_LIBRARY` creates a side module with `dylink.0` for an Emscripten host.
+  The bundled headers cover common C declarations. The host supplies imports,
+  memory, table and runtime functions. No full libc, Emscripten SDK or JS loader
+  is bundled. Use a custom `Toolchain` for additional headers and libraries.
+- Both targets support `emitLlvmIr`, `compileLlvmIr`, static archives and direct
+  bitcode linking. Generate IR for the same target and ABI as the link.
+
+### Optional Asyncify transformation
+
+Apply Asyncify after linking, before stripping function names. Select the imports
+that may suspend using `module.field` names. The host must implement the unwind
+and rewind protocol and reserve stack storage.
+
+```java
+var options = AsyncifyOptions.builder().addImport("env.wait").build();
+var result = clang.asyncify(new AsyncifyRequest(wasm, Path.of("async.wasm"), options));
+if (!result.succeeded()) throw new IllegalStateException(result.diagnostics());
+byte[] transformed = clang.asyncify(Files.readAllBytes(wasm), options);
+```
+
+By default all imports and indirect calls may suspend. For a known call graph,
+`ignoreImports(true)`, `ignoreIndirectCalls(true)` and `addFunction("entry")`
+allow explicit selection. Check diagnostics for unmatched names. The file API
+returns a `ToolResult` and keeps the output intact on transformation errors.
+The byte-array API throws `IllegalArgumentException` on rejected input.
+The embedded Binaryen 125 subset runs serially, removes debug and producer
+metadata, and omits the general optimizer and validator. Use trusted, valid linked
+wasm32 modules. Malformed native inputs and internal compiler faults can still
+terminate a process.
+
 ## Compile through LLVM IR
 
 `emitLlvmIr` compiles a C source or header as a translation unit to textual LLVM IR. Pass `IrFormat.BITCODE` for binary bitcode. `compileLlvmIr` accepts either format and emits a native object. Use the same target and ABI options for both stages.
 
-To include a ThinLTO summary, add `-flto=thin` to the arguments of `emitLlvmIr(request, IrFormat.BITCODE)`. This works on all six targets, including macOS. Omit the flag when emitting text or compiling bitcode to an object.
+To include a ThinLTO summary, add `-flto=thin` to the arguments of `emitLlvmIr(request, IrFormat.BITCODE)`. This works on all six desktop targets, including macOS. Omit the flag when emitting text or compiling bitcode to an object.
 
 For example, if `client.c` includes `api.h` and `api.c` defines the functions it declares, compile the client through IR and link both objects.
 

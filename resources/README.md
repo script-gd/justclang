@@ -1,7 +1,11 @@
 # Cross-compilation resources
 
 Use a native Python 3.12 or later and the stock Clang, LLD, llvm-readobj, and llvm-lib
-tools from LLVM 22.1.8. One host can generate resources for all six targets.
+tools from LLVM 22.1.8. One host can generate resources for all six desktop targets and both wasm32 targets.
+Wasm reuses the Clang headers. The Emscripten profile adds a small set of C
+headers from Emscripten 4.0.10 under `clang/include/justclang/emscripten`.
+Its include path is enabled only for that profile. No Wasm startup objects,
+JavaScript glue or libc archives are included.
 
 ```sh
 python3 resources/build.py --llvm-bin /usr/lib/llvm-22/bin --out resource-stage

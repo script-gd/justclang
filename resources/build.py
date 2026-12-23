@@ -27,6 +27,9 @@ PROBE_REVISION = "0c50d7641fc24b8e030f36ac625aa3115dc84a16"
 ZIG_SOURCE_SHA256 = "d9b30c7aa983fcff5eed2084d54ae83eaafe7ff3a84d8fb754d854165a6e521c"
 ZIG_SOURCE_NAME = f"zig-{tools.ZIG_VERSION}.tar.xz"
 ZIG_RELEASE = f"https://ziglang.org/download/{tools.ZIG_VERSION}"
+EMSCRIPTEN_VERSION = "4.0.10"
+EMSCRIPTEN_URL = f"https://codeload.github.com/emscripten-core/emscripten/tar.gz/refs/tags/{EMSCRIPTEN_VERSION}"
+EMSCRIPTEN_SHA256 = "dc1493ccc207bf6743f9cc97163c4b7671fbd9e22bec9f79fdc000a0edc774fe"
 ZIG_BINARY_SHA256 = {
     "linux-x64": "02aa270f183da276e5b5920b1dac44a63f1a49e55050ebde3aecc9eb82f93239",
     "linux-arm64": "958ed7d1e00d0ea76590d27666efbf7a932281b3d7ba0c6b01b0ff26498f667f",
@@ -235,6 +238,8 @@ def prepare_sources(out: Path, override: Path | None) -> tuple[Path, dict]:
     manifest = {
         "zig": {"file": ZIG_SOURCE_NAME, "sha256": ZIG_SOURCE_SHA256,
                 "url": f"{ZIG_RELEASE}/{ZIG_SOURCE_NAME}", "version": tools.ZIG_VERSION},
+        "emscripten": {"version": EMSCRIPTEN_VERSION, "sha256": EMSCRIPTEN_SHA256,
+                       "url": EMSCRIPTEN_URL},
         "clang": {"version": tools.LLVM_VERSION, "url": tools.LLVM_RELEASE},
         "resource_builder": {
             "instructions": "resources/README.md",
@@ -261,13 +266,37 @@ def prepare_notices(archive: Path) -> dict[str, bytes]:
     return result
 
 
-def archive_resources(archive: Path, resource_dir: Path, target_dirs: dict[str, Path],
+def wasm_headers(stage: Path, notices: dict[str, bytes]) -> Path:
+    """Only declarations for browser side modules. The host supplies the runtime."""
+    archive = stage / "emscripten.tar.gz"
+    tools.fetch(EMSCRIPTEN_URL, archive, EMSCRIPTEN_SHA256)
+    root = stage / "wasm-include"
+    musl = "system/lib/libc/musl/"
+    headers = {f"{musl}include/{name}.h": f"{name}.h" for name in (
+        "alloca", "assert", "features", "math", "stdarg", "stdbool", "stddef", "stdint",
+        "stdio", "stdlib", "string", "strings", "wchar")}
+    for name in ("alltypes", "stdint"):
+        headers[f"{musl}arch/emscripten/bits/{name}.h"] = f"bits/{name}.h"
+    headers["system/include/wasi/api.h"] = "wasi/api.h"
+    base = f"emscripten-{EMSCRIPTEN_VERSION}/"
+    with tarfile.open(archive, "r:gz") as source:
+        for name, relative in headers.items():
+            path = root / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(source.extractfile(base + name).read())
+        notices["Emscripten-LICENSE"] = source.extractfile(base + "LICENSE").read()
+        notices["Emscripten-musl-COPYRIGHT"] = source.extractfile(base + musl + "COPYRIGHT").read()
+    return root
+
+
+def archive_resources(archive: Path, resource_dir: Path, wasm_include: Path, target_dirs: dict[str, Path],
                       target_includes: dict[str, list[str]], profiles: dict[str, dict],
                       notices: dict[str, bytes], sources: dict) -> tuple[dict, dict]:
     file_map = {}
     blobs = {}
     inventories = {}
-    roots = {"clang/include": resource_dir / "include"}
+    roots = {"clang/include": resource_dir / "include",
+             "clang/include/justclang/emscripten": wasm_include}
     roots.update({f"targets/{name}/pack": directory / "pack" for name, directory in target_dirs.items()})
     for prefix, root in roots.items():
         count = size = 0
@@ -386,11 +415,12 @@ def build(args: argparse.Namespace, stage: Path) -> None:
             for kind in ("shared_link_args", "executable_link_args"):
                 if kind in profiles[key]:
                     profiles[key][kind].append("{target_root}/runtime/" + lib.name)
+    wasm_include = wasm_headers(stage, notices)
     published_notices = out / "licenses"
     published_notices.mkdir(exist_ok=True)
     for name, content in notices.items():
         (published_notices / name).write_bytes(content)
-    manifest, summary = archive_resources(out / "resources-shared.zip", resource_dir, target_dirs,
+    manifest, summary = archive_resources(out / "resources-shared.zip", resource_dir, wasm_include, target_dirs,
                                           target_includes, profiles, notices, sources)
     (out / "resource-manifest.json").write_bytes(json_bytes(manifest))
     (out / "resource-summary.json").write_bytes(json_bytes(summary))

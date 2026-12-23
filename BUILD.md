@@ -4,7 +4,11 @@ Use JDK 25, Python 3.13, Git, curl, CMake, Ninja, and XZ Utils. Set `JAVA_HOME` 
 
 ## Build the native libraries
 
-Build each library on its matching OS and architecture. Host IDs are `linux-x64`, `linux-arm64`, `macos-x64`, `macos-arm64`, `windows-x64`, and `windows-arm64`. Every build embeds LLVM 22.1.8. Use fresh build directories.
+Build each library on its matching OS and architecture. Host IDs are `linux-x64`, `linux-arm64`, `macos-x64`, `macos-arm64`, `windows-x64`, and `windows-arm64`. Every build embeds LLVM 22.1.8 with X86, AArch64 and WebAssembly backends.
+The native build downloads a SHA-256-pinned Binaryen 125 archive, selects only the
+Asyncify pipeline and builds it into the same JNI library. It resets lldWasm's LTO
+state between links. The resource build fetches the pinned Emscripten 4.0.10
+archive for a subset of headers. Use fresh build directories.
 
 **Linux.** Install Clang, LLD, and LLVM tools 22.1.8, plus `dpkg-deb`. The build downloads SHA-256-pinned Ubuntu 20.04 packages into a private sysroot for LLVM and JNI. It checks the finished library’s symbol versions and loads it with the Ubuntu 20.04 dynamic loader before staging it for packaging.
 

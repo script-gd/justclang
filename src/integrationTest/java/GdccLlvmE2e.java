@@ -66,7 +66,7 @@ public final class GdccLlvmE2e {
         }
         var clang = JustClang.open(configuration.build());
         for (Target target : Target.values()) {
-            build(clang, target, probe, work);
+            if (!target.isWasm()) build(clang, target, probe, work);
         }
     }
 
@@ -86,6 +86,7 @@ public final class GdccLlvmE2e {
             case LINUX -> ".so";
             case MACOS -> ".dylib";
             case WINDOWS -> ".dll";
+            case WASM -> throw new AssertionError(target);
         };
         var library = directory.resolve("libgdcc_probe" + suffix);
         check(clang.link(new LinkRequest(target, OutputKind.SHARED_LIBRARY, library, objects)),

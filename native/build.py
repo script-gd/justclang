@@ -38,6 +38,7 @@ from build_size_matrix import disk_info, save
 from audit_native_size import read_sections
 from setup_matrix_tools import host_check, native_binary
 import focal
+import wasm
 
 FEATURES = ("bytecode", "targets", "offload", "parallel", "objc", "cxx")
 JNI_EXPORTS = {"JNI_OnLoad", "Java_gd_script_justclang_NativeBridge_run"}
@@ -55,6 +56,7 @@ TUS = {
     "clangCodeGen": "/clang/lib/CodeGen/CodeGenModule.cpp",
     "lldELF": "/lld/ELF/Driver.cpp",
     "lldCOFF": "/lld/COFF/Driver.cpp",
+    "lldWasm": "/lld/wasm/Driver.cpp",
     "lldMachO": "/lld/MachO/Driver.cpp",
 }
 OPTIONAL_OFF = ("ZLIB", "ZSTD", "LIBXML2", "LIBEDIT", "FFI", "CURL", "LIBPFM",
@@ -232,7 +234,7 @@ def final_link_command(build: Path, name: str, windows: bool, mac: bool) -> str:
     # response file hides their names from the link invocation.
     ninja = (build / "build.ninja").read_text(encoding="utf-8")
     components = ["clangDriver", "clangFrontend", "clangCodeGen", "LLVMSupport",
-                  "lldELF", "lldCOFF", "lldMinGW", "lldMachO",
+                  "lldELF", "lldCOFF", "lldMinGW", "lldMachO", "lldWasm", "LLVMWebAssemblyCodeGen",
                   "LLVMIRReader", "LLVMBitWriter", "LLVMPasses", "LLVMLinker"]
     for component in components:
         nm = f"{component}.lib" if windows else f"lib{component}.a"
@@ -436,7 +438,7 @@ def main() -> None:
         "status": "started", "host": args.host, "llvm_version": VERSION,
         "probe_env_commit": PROBE_ENV_COMMIT,
         "opt": "Os", "lto": "thin", "jobs": args.jobs, "thinlto_jobs": args.thinlto_jobs,
-        "targets": ["X86", "AArch64"], "optional_dependencies_disabled": list(OPTIONAL_OFF),
+        "targets": ["X86", "AArch64", "WebAssembly"], "optional_dependencies_disabled": list(OPTIONAL_OFF),
         "disk_initial": disk_info(work),
     }
     save(metadata_path, metadata)
@@ -448,6 +450,9 @@ def main() -> None:
             c_only=True, sysroot=sysroot)
         metadata["bootstrap"] = compiler_info
         source, source_record = fetch_source_native(work, win, args.source_archive)
+        wasm.patch_lld(source)
+        binaryen = wasm.prepare(work, win, sha_file)
+        metadata["binaryen"] = {"version": wasm.BINARYEN, "sha256": wasm.SHA256}
         if win:
             from build_patched_support_windows import patched_sources_windows
             units, patches = patched_sources_windows(source, work)
@@ -472,7 +477,8 @@ def main() -> None:
                  "-DLLVM_ENABLE_PROJECTS=clang;lld",
                  "-DLLVM_EXTERNAL_PROJECTS=gdcc_jni",
                  f"-DLLVM_EXTERNAL_GDCC_JNI_SOURCE_DIR={PROJECT}",
-                 "-DLLVM_TARGETS_TO_BUILD=X86;AArch64",
+                 f"-DJUSTCLANG_BINARYEN_DIR={binaryen}",
+                 "-DLLVM_TARGETS_TO_BUILD=X86;AArch64;WebAssembly",
                  "-DLLVM_EXPERIMENTAL_TARGETS_TO_BUILD=", "-DLLVM_ENABLE_RUNTIMES=",
                  "-DLLVM_ENABLE_PIC=ON", "-DCMAKE_POSITION_INDEPENDENT_CODE=ON",
                  "-DBUILD_SHARED_LIBS=OFF", "-DLLVM_BUILD_LLVM_DYLIB=OFF",

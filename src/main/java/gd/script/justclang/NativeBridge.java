@@ -19,5 +19,7 @@ final class NativeBridge {
         return loaded;
     }
 
+    static native byte[] asyncify(byte[] module, String[] options, String[] diagnostics);
+
     static native String[] run(int operation, String[] argv, String executable);
 }

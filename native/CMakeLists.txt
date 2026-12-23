@@ -5,8 +5,8 @@
 if(NOT LLVM_VERSION_MAJOR EQUAL 22 OR NOT LLVM_VERSION_MINOR EQUAL 1 OR NOT LLVM_VERSION_PATCH EQUAL 8)
   message(FATAL_ERROR "Distribution requires the in-tree LLVM 22.1.8 build")
 endif()
-if(NOT LLVM_TARGETS_TO_BUILD STREQUAL "X86;AArch64")
-  message(FATAL_ERROR "Distribution must build exactly X86 and AArch64")
+if(NOT LLVM_TARGETS_TO_BUILD STREQUAL "X86;AArch64;WebAssembly")
+  message(FATAL_ERROR "Distribution must build X86, AArch64 and WebAssembly")
 endif()
 if(LLVM_LINK_LLVM_DYLIB OR CLANG_LINK_CLANG_DYLIB OR BUILD_SHARED_LIBS)
   message(FATAL_ERROR "Distribution must link all LLVM code statically")
@@ -50,11 +50,14 @@ if(NOT LLVM_ENABLE_RTTI)
   endif()
 endif()
 
+include("${CMAKE_CURRENT_LIST_DIR}/asyncify.cmake")
+
 llvm_map_components_to_libnames(GDCC_TARGET_LIBS
+  WebAssemblyCodeGen WebAssemblyAsmParser WebAssemblyDesc WebAssemblyInfo
   X86CodeGen X86AsmParser X86Desc X86Info
   AArch64CodeGen AArch64AsmParser AArch64Desc AArch64Info)
 target_link_libraries(gdcc_jni_probe PRIVATE
-  clangDriver clangFrontend clangCodeGen lldELF lldCOFF lldMinGW lldMachO lldCommon
+  clangDriver clangFrontend clangCodeGen lldELF lldCOFF lldMinGW lldMachO lldWasm lldCommon
   LLVMCore LLVMAnalysis LLVMIRReader LLVMBitWriter LLVMLinker LLVMPasses LLVMObject LLVMTransformUtils
   ${GDCC_TARGET_LIBS} Threads::Threads)
 

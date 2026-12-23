@@ -72,6 +72,13 @@ public final class BundledArchives {
         Path directory = cache.ensure("resources", identity,
                 root -> resourcesIntact(root, targetPrefix, plan),
                 root -> extractResources(root, resource, plan));
+        if (target.isWasm()) {
+            Path clang = directory.resolve("clang");
+            List<Path> headers = target == Target.WASM32_EMSCRIPTEN
+                    ? List.of(clang.resolve("include/justclang/emscripten")) : List.of();
+            return new Paths(clang, null, headers, null, target.triple(), "wasm",
+                    List.of(), List.of(), List.of());
+        }
         Path targetDirectory = directory.resolve("targets").resolve(target.id());
         Path sysroot = targetDirectory.resolve("pack");
         List<Path> includes = new ArrayList<>();

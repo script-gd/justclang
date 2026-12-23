@@ -61,6 +61,7 @@ LLD_HAS_DRIVER(elf)
 LLD_HAS_DRIVER(coff)
 LLD_HAS_DRIVER(mingw)
 LLD_HAS_DRIVER(macho)
+LLD_HAS_DRIVER(wasm)
 
 namespace justclang::ir {
 void initializeTargetsOnce();
@@ -127,6 +128,7 @@ std::atomic<bool> poisoned{false};
 const lld::DriverDef drivers[] = {
     {lld::Gnu, &lld::elf::link}, {lld::WinLink, &lld::coff::link},
     {lld::MinGW, &lld::mingw::link}, {lld::Darwin, &lld::macho::link},
+    {lld::Wasm, &lld::wasm::link},
 };
 
 // The handler is process-global. It is installed only while the serialized
@@ -200,6 +202,7 @@ bool isClangOperation(int operation) {
 // not the size-reduction patch itself. This probe is not a sandbox.
 bool cOnlyTriple(llvm::StringRef text) {
     llvm::Triple triple(llvm::Triple::normalize(text));
+    if (triple.getArch() == llvm::Triple::wasm32 && triple.isOSBinFormatWasm()) return true;
     return (triple.getArch() == llvm::Triple::x86_64 ||
             triple.getArch() == llvm::Triple::aarch64) &&
            (triple.isOSLinux() || triple.isOSWindows() || triple.isMacOSX());
@@ -384,6 +387,9 @@ int writeStaticArchive(llvm::ArrayRef<const char *> argv, llvm::raw_ostream &log
     if (format == "gnu") {
         kind = llvm::object::Archive::K_GNU;
         objectType = llvm::file_magic::elf_relocatable;
+    } else if (format == "wasm") {
+        kind = llvm::object::Archive::K_GNU;
+        objectType = llvm::file_magic::wasm_object;
     } else if (format == "coff") {
         kind = llvm::object::Archive::K_COFF;
         objectType = llvm::file_magic::coff_object;
@@ -596,8 +602,8 @@ Result runSerialized(jint operation, const std::vector<std::string> &args) {
     if (operation == 1 &&
         (args.empty() ||
          (args.front() != "ld.lld" && args.front() != "lld-link" &&
-          args.front() != "ld64.lld"))) {
-        return {2, true, "LLD argv must begin with ld.lld, lld-link, or ld64.lld"};
+          args.front() != "ld64.lld" && args.front() != "wasm-ld"))) {
+        return {2, true, "LLD argv must begin with ld.lld, lld-link, ld64.lld, or wasm-ld"};
     }
     return runNative(operation, args);
 }
@@ -606,6 +612,11 @@ Result runSerialized(jint operation, const std::vector<std::string> &args) {
 namespace justclang::ir {
 void initializeTargetsOnce() {
     std::call_once(initTargets, [] {
+        LLVMInitializeWebAssemblyTargetInfo();
+        LLVMInitializeWebAssemblyTarget();
+        LLVMInitializeWebAssemblyTargetMC();
+        LLVMInitializeWebAssemblyAsmPrinter();
+        LLVMInitializeWebAssemblyAsmParser();
         LLVMInitializeX86TargetInfo();
         LLVMInitializeX86Target();
         LLVMInitializeX86TargetMC();
@@ -676,12 +687,14 @@ jstring newJavaUtf8(JNIEnv *env, const std::string &message) {
 }
 } // namespace justclang::ir
 
+namespace justclang { bool registerAsyncify(JNIEnv *env); }
+
 extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *) {
     void *raw = nullptr;
     if (vm->GetEnv(&raw, JNI_VERSION_1_8) != JNI_OK) return JNI_ERR;
     auto *env = static_cast<JNIEnv *>(raw);
     using namespace justclang::ir;
-    return registerCore(env) && registerBuilder(env) && registerPasses(env) &&
+    return justclang::registerAsyncify(env) && registerCore(env) && registerBuilder(env) && registerPasses(env) &&
            registerMetadata(env) && registerConstants(env) && registerAbi(env) &&
            registerSymbols(env) && registerCfg(env) && registerIntrinsics(env) &&
            registerDebug(env) && registerAnalysis(env) &&

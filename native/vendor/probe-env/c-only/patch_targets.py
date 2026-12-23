@@ -1,6 +1,6 @@
 """Remove unreachable Clang target allocation/ABI/builtin paths (LLVM 22.1.8).
 
-Only x86/x86_64 and AArch64-family targets remain allocatable. Preserve their
+Only x86/x86_64, AArch64-family and WebAssembly targets remain allocatable. Preserve their
 full OS and environment dispatch, and shared ARM/NEON semantic/builtin code.
 This is a source/dispatch specialization, not merely a driver's argument
 filter. Remaining generated global target tables and generic target-specific
@@ -13,9 +13,9 @@ import json
 from pathlib import Path
 import re
 
-KEEP_ARCHES = frozenset(("x86", "x86_64", "aarch64", "aarch64_be", "aarch64_32"))
-KEEP_BASIC = frozenset(("AArch64", "ARM", "OSTargets", "X86"))
-KEEP_CODEGEN = frozenset(("AArch64", "ARM", "X86"))
+KEEP_ARCHES = frozenset(("x86", "x86_64", "aarch64", "aarch64_be", "aarch64_32", "wasm32", "wasm64"))
+KEEP_BASIC = frozenset(("AArch64", "ARM", "OSTargets", "WebAssembly", "X86"))
+KEEP_CODEGEN = frozenset(("AArch64", "ARM", "WebAssembly", "X86"))
 BASIC_SOURCES = """AArch64 AMDGPU ARC ARM AVR BPF CSKY DirectX Hexagon Lanai
 LoongArch M68k MSP430 Mips NVPTX OSTargets PPC RISCV SPIR Sparc SystemZ
 TCE VE WebAssembly X86 XCore Xtensa""".split()
