@@ -14,7 +14,7 @@ repositories {
 }
 
 dependencies {
-    implementation("com.github.script-gd:justclang:0.2.2")
+    implementation("com.github.script-gd:justclang:0.2.3")
 }
 ```
 
