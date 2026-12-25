@@ -9,12 +9,12 @@ Use JitPack or download the fat JAR. [Releases](https://github.com/script-gd/jus
 ```kotlin
 repositories {
     maven("https://jitpack.io") {
-        content { includeGroup("com.github.script-gd") }
+        content { includeGroup("gd.script") }
     }
 }
 
 dependencies {
-    implementation("com.github.script-gd:justclang:0.2.3")
+    implementation("gd.script:justclang:0.2.3")
 }
 ```
 

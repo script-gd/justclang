@@ -142,7 +142,7 @@ jobs:
     timeout-minutes: 25
     permissions: {}
     env:
-      MAVEN_GROUP: com.github.script-gd
+      MAVEN_GROUP: gd.script
       VERSION: ${{ needs.release.outputs.version }}
       JAR_SHA256: ${{ needs.release.outputs.jar_sha256 }}
       JAR_BYTES: ${{ needs.release.outputs.jar_bytes }}

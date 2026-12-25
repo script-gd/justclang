@@ -6,8 +6,8 @@ source ./jitpack-release.env
 : "${GROUP:?JitPack did not supply the group ID}"
 : "${ARTIFACT:?JitPack did not supply the artifact ID}"
 : "${VERSION:?JitPack did not supply the version}"
-if [[ "$ARTIFACT" != justclang || ( "$GROUP" != gd.script && "$GROUP" != com.github.script-gd ) ]]; then
-    echo "Build this release as com.github.script-gd:justclang:$JUSTCLANG_RELEASE_VERSION" >&2
+if [[ "$ARTIFACT" != justclang || "$GROUP" != gd.script ]]; then
+    echo "Build this release as gd.script:justclang:$JUSTCLANG_RELEASE_VERSION" >&2
     exit 2
 fi
 if [[ ! "$JUSTCLANG_RELEASE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
@@ -18,7 +18,7 @@ if [[ "$VERSION" != "$JUSTCLANG_RELEASE_VERSION" ]]; then
     ref="$(git ls-remote --refs https://github.com/script-gd/justclang.git "refs/tags/$JUSTCLANG_RELEASE_VERSION")"
     if [[ ! "$VERSION" =~ ^[0-9a-f]{7,40}$ || "${ref%%$'\t'*}" != "${GIT_COMMIT:-}" ||
           "${GIT_COMMIT:-}" != "$VERSION"* ]]; then
-        echo "Build this release as com.github.script-gd:justclang:$JUSTCLANG_RELEASE_VERSION" >&2
+        echo "Build this release as gd.script:justclang:$JUSTCLANG_RELEASE_VERSION" >&2
         exit 2
     fi
 fi
