@@ -37,6 +37,9 @@ void PassRegistry::registerPasses() {
   registerPass("asyncify", "", createAsyncifyPass);
   registerPass("flatten", "", createFlattenPass);
   registerPass("dce", "", createDeadCodeEliminationPass);
+  registerPass("simplify-locals-nostructure", "", createSimplifyLocalsNoStructurePass);
+  registerPass("vacuum", "", createVacuumPass);
+  registerPass("reorder-locals", "", createReorderLocalsPass);
   registerPass("strip-debug", "", createStripDebugPass);
   registerPass("strip-producers", "", createStripProducersPass);
 }

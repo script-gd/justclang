@@ -38,6 +38,7 @@ std::vector<char> transform(const std::vector<char> &input,
         throw std::invalid_argument("Module already exports asyncify_start_unwind");
 
     PassRunner runner(&module);
+    // Higher levels enable Asyncify's quadratic coalesce-locals pass.
     runner.options.optimizeLevel = runner.options.shrinkLevel = 0;
     for (size_t i = 0; i < options.size(); i += 2) {
         const auto &key = options[i];
@@ -48,6 +49,10 @@ std::vector<char> transform(const std::vector<char> &input,
         runner.options.arguments[key] = options[i + 1];
     }
     runner.add("asyncify");
+    // Fold temporary locals after instrumentation, then drop the unused slots.
+    runner.add("simplify-locals-nostructure");
+    runner.add("vacuum");
+    runner.add("reorder-locals");
     runner.add("strip-debug");
     runner.add("strip-producers");
     runner.run();

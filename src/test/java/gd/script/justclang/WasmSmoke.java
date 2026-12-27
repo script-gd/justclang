@@ -2,6 +2,7 @@ package gd.script.justclang;
 
 import gd.script.justclang.llvm.OptimizationLevel;
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -77,7 +78,71 @@ final class WasmSmoke {
             if (!Arrays.equals(expected, clang.asyncify(bytes, options))) throw new AssertionError("Retry failed");
         }
         check(clang.compile(new CompileRequest(target, helper, member)));
+        if (target == Target.WASM32) testLiveLocals(clang, dir);
         System.out.println("JUSTCLANG_WASM_OK " + target.id());
+    }
+
+    private static void testLiveLocals(JustClang clang, Path dir) throws IOException {
+        // Volatile reads keep distinct values live across wait. Unrolled updates
+        // used to leave over 50,000 locals after Asyncify's flattening step.
+        int count = 160;
+        var source = new StringBuilder("""
+                __attribute__((import_module("env"), import_name("wait"))) void wait(void);
+                void test(volatile unsigned *p) {
+                """);
+        var updates = new StringBuilder();
+        for (int i = 0; i < count; ++i) {
+            source.append("unsigned v" + i + " = p[" + i + "];\n");
+            updates.append("p[" + i + "] = (p[" + i + "] + v" + i + ") ^ " + (i + 1) + ";\n");
+        }
+        source.append("wait();\n").append(updates.toString().repeat(60)).append("}\n");
+        Path input = Files.writeString(dir.resolve("locals.c"), source);
+        Path object = dir.resolve("locals.o");
+        Path wasm = dir.resolve("locals.wasm");
+        check(clang.compile(new CompileRequest(Target.WASM32, input, object, List.of("-O2"))));
+        check(clang.link(new LinkRequest(Target.WASM32, OutputKind.EXECUTABLE, wasm,
+                List.of(object), List.of("--export=test"))));
+        var options = AsyncifyOptions.builder().addImport("env.wait").build();
+        int locals = maxLocals(clang.asyncify(Files.readAllBytes(wasm), options));
+        if (locals < count || locals > 2 * count) throw new AssertionError("Unexpected local count: " + locals);
+        System.out.println("JUSTCLANG_ASYNCIFY_LOCALS " + locals);
+    }
+
+    // Read just the code section and the i32 local declarations of this fixture.
+    private static int maxLocals(byte[] wasm) {
+        var data = ByteBuffer.wrap(wasm).position(8);
+        while (data.hasRemaining()) {
+            int id = data.get();
+            int size = uleb(data);
+            if (id != 10) {
+                data.position(data.position() + size);
+                continue;
+            }
+            int max = 0;
+            for (int bodies = uleb(data); bodies > 0; --bodies) {
+                int length = uleb(data);
+                int end = data.position() + length;
+                int locals = 0;
+                for (int groups = uleb(data); groups > 0; --groups) {
+                    locals += uleb(data);
+                    data.get(); // value type
+                }
+                max = Math.max(max, locals);
+                data.position(end);
+            }
+            return max;
+        }
+        throw new AssertionError("Missing Wasm code section");
+    }
+
+    private static int uleb(ByteBuffer data) {
+        int value = 0;
+        for (int shift = 0; shift < 32; shift += 7) {
+            int b = data.get();
+            value |= (b & 127) << shift;
+            if (b >= 0) return value;
+        }
+        throw new AssertionError("Invalid Wasm u32");
     }
 
     private static void check(ToolResult result) {

@@ -3,9 +3,10 @@
 set(binaryen_units
   asmjs/shared-constants
   ir/ExpressionAnalyzer ir/ExpressionManipulator ir/LocalGraph ir/LocalStructuralDominance
-  ir/ReFinalize ir/effects ir/eh-utils ir/intrinsics ir/lubs ir/metadata ir/module-utils
+  ir/ReFinalize ir/drop ir/effects ir/eh-utils ir/intrinsics ir/lubs ir/metadata ir/module-utils
   ir/names ir/principal-type ir/properties ir/stack-utils ir/table-utils ir/type-updating
-  passes/Asyncify passes/DeadCodeElimination passes/Flatten passes/Strip passes/pass
+  passes/Asyncify passes/DeadCodeElimination passes/Flatten passes/ReorderLocals
+  passes/SimplifyLocals passes/Strip passes/Vacuum passes/pass
   support/bits support/colors support/debug support/dfa_minimization support/file
   support/istring support/json support/name support/path support/safe_integer support/string
   support/threads support/utilities
