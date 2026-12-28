@@ -3,11 +3,15 @@
 
 #include <llvm/ADT/SmallVector.h>
 #include <llvm/Analysis/AssumptionCache.h>
+#include <llvm/Bitcode/BitcodeReader.h>
 #include <llvm/Bitcode/BitcodeWriter.h>
+#include <llvm/IR/Constants.h>
 #include <llvm/IR/DiagnosticInfo.h>
 #include <llvm/IR/DiagnosticPrinter.h>
 #include <llvm/IR/Function.h>
+#include <llvm/IR/Metadata.h>
 #include <llvm/IR/Module.h>
+#include <llvm/IR/ModuleSummaryIndex.h>
 #include <llvm/IR/Verifier.h>
 #include <llvm/IRReader/IRReader.h>
 #include <llvm/Linker/Linker.h>
@@ -15,13 +19,17 @@
 #include <llvm/Passes/OptimizationLevel.h>
 #include <llvm/Passes/PassBuilder.h>
 #include <llvm/Support/Error.h>
+#include <llvm/Support/Format.h>
+#include <llvm/Support/MemoryBuffer.h>
 #include <llvm/Support/SaveAndRestore.h>
 #include <llvm/Support/SourceMgr.h>
 #include <llvm/Support/raw_ostream.h>
 #include <llvm/Target/TargetMachine.h>
 #include <llvm/TargetParser/Triple.h>
 #include <llvm/Transforms/IPO/EmbedBitcodePass.h>
+#include <llvm/Transforms/IPO/ThinLTOBitcodeWriter.h>
 #include <llvm/Transforms/Utils/Cloning.h>
+#include <cstdint>
 #include <ios>
 #include <iterator>
 #include <limits>
@@ -70,7 +78,8 @@ public:
     }
 };
 
-std::unique_ptr<llvm::TargetMachine> createTargetMachine(const llvm::Triple &triple) {
+std::unique_ptr<llvm::TargetMachine> createTargetMachine(
+        const llvm::Triple &triple, std::optional<llvm::Reloc::Model> relocation = std::nullopt) {
     if (triple.empty()) return {};
     const bool wasm = triple.getArch() == llvm::Triple::wasm32 && triple.isOSBinFormatWasm();
     const bool desktop = (triple.getArch() == llvm::Triple::x86_64 ||
@@ -84,9 +93,20 @@ std::unique_ptr<llvm::TargetMachine> createTargetMachine(const llvm::Triple &tri
     const auto *target = llvm::TargetRegistry::lookupTarget(triple, diagnostics);
     if (!target) throw std::invalid_argument(diagnostics);
     std::unique_ptr<llvm::TargetMachine> machine(
-        target->createTargetMachine(triple, "", "", llvm::TargetOptions{}, std::nullopt));
+        target->createTargetMachine(triple, "", "", llvm::TargetOptions{}, relocation));
     if (!machine) throw std::logic_error("Could not create LLVM target machine for " + triple.str());
     return machine;
+}
+
+std::unique_ptr<llvm::TargetMachine> createTargetMachine(const llvm::Module &m) {
+    // CPUs and feature sets can differ per definition. LLVM reads them from
+    // function attributes. The relocation model is shared by the module.
+    auto *flag = m.getModuleFlag("PIC Level");
+    if (!flag) return createTargetMachine(m.getTargetTriple());
+    auto *level = llvm::mdconst::dyn_extract<llvm::ConstantInt>(flag);
+    if (!level || level->getValue().ugt(2))
+        throw std::invalid_argument("Invalid PIC Level module flag");
+    return createTargetMachine(m.getTargetTriple(), level->isZero() ? llvm::Reloc::Static : llvm::Reloc::PIC_);
 }
 
 std::string moduleDiagnostics(llvm::Module &m) {
@@ -421,33 +441,28 @@ void writeIr(const llvm::Module &m, llvm::raw_ostream &out, bool bitcode) {
     }
 }
 
-void JNICALL writeModule(JNIEnv *env, jclass, jlong id, jstring fileName, jboolean bitcode) {
-    guarded(env, [&] {
-        auto &m = module(id);
-        if (bitcode) requireValidModule(m);
-        const auto path = utf8(env, fileName);
-        if (auto error = llvm::writeToOutput(path, [&](llvm::raw_ostream &out) -> llvm::Error {
-                writeIr(m, out, bitcode);
-                if (path == "-" || path == "/dev/null") return llvm::Error::success();
-                // LLVM's file sink uses a raw_fd_ostream on a sibling temporary file.
-                auto &file = static_cast<llvm::raw_fd_ostream &>(out);
-                file.flush();
-                auto ioError = file.error();
-                file.clear_error();
-                return llvm::errorCodeToError(ioError);
-            })) {
-            throw std::ios_base::failure(path + ": " + llvm::toString(std::move(error)));
-        }
-    });
+template<class Emit>
+void writeFile(const std::string &path, Emit emit) {
+    if (auto error = llvm::writeToOutput(path, [&](llvm::raw_ostream &out) -> llvm::Error {
+            emit(out);
+            if (path == "-" || path == "/dev/null") return llvm::Error::success();
+            // LLVM's file sink uses a raw_fd_ostream on a sibling temporary file.
+            auto &file = static_cast<llvm::raw_fd_ostream &>(out);
+            file.flush();
+            auto ioError = file.error();
+            file.clear_error();
+            return llvm::errorCodeToError(ioError);
+        })) {
+        throw std::ios_base::failure(path + ": " + llvm::toString(std::move(error)));
+    }
 }
 
-jbyteArray JNICALL serializeModule(JNIEnv *env, jclass, jlong id, jboolean bitcode) {
+template<class Emit>
+jbyteArray serializeBytes(JNIEnv *env, Emit emit) {
     llvm::SmallVector<char, 0> bytes;
     guarded(env, [&] {
-        auto &m = module(id);
-        if (bitcode) requireValidModule(m);
         llvm::raw_svector_ostream out(bytes);
-        writeIr(m, out, bitcode);
+        emit(out);
         if (bytes.size() > static_cast<size_t>(std::numeric_limits<jsize>::max())) {
             throw std::logic_error("LLVM IR exceeds the JVM byte array limit");
         }
@@ -460,6 +475,113 @@ jbyteArray JNICALL serializeModule(JNIEnv *env, jclass, jlong id, jboolean bitco
         if (env->ExceptionCheck()) return nullptr;
     }
     return result;
+}
+
+void JNICALL writeModule(JNIEnv *env, jclass, jlong id, jstring fileName, jboolean bitcode) {
+    guarded(env, [&] {
+        auto &m = module(id);
+        if (bitcode) requireValidModule(m);
+        writeFile(utf8(env, fileName), [&](llvm::raw_ostream &out) { writeIr(m, out, bitcode); });
+    });
+}
+
+jbyteArray JNICALL serializeModule(JNIEnv *env, jclass, jlong id, jboolean bitcode) {
+    return serializeBytes(env, [&](llvm::raw_ostream &out) {
+        auto &m = module(id);
+        if (bitcode) requireValidModule(m);
+        writeIr(m, out, bitcode);
+    });
+}
+
+void checkLtoFlag(const llvm::Module &m, llvm::StringRef name, bool expected) {
+    auto *flag = m.getModuleFlag(name);
+    if (!flag) return;
+    auto *value = llvm::mdconst::dyn_extract<llvm::ConstantInt>(flag);
+    if (!value || !(expected ? value->isOne() : value->isZero()))
+        throw std::invalid_argument("Incompatible ThinLTO module flag: " + name.str());
+}
+
+void emitThinLto(llvm::Module &m, llvm::raw_ostream &out) {
+    if (activePipelineModule)
+        throw std::logic_error("Cannot run the ThinLTO writer from an LLVM pass callback");
+    requireValidModule(m);
+    auto machine = createTargetMachine(m);
+    if (!machine || m.getDataLayoutStr().empty() || m.getDataLayout() != machine->createDataLayout())
+        throw std::invalid_argument("ThinLTO requires a supported target and matching data layout");
+    checkLtoFlag(m, "ThinLTO", true);
+    checkLtoFlag(m, "EnableSplitLTOUnit", false);
+    checkLtoFlag(m, "UnifiedLTO", false);
+
+    // The writer can rewrite type metadata and remove debug intrinsic declarations.
+    // Keep those mutations, including the default split policy, on a private copy.
+    ScopedDiagnostics diagnostics(m.getContext());
+    auto copy = llvm::CloneModule(m);
+    if (copy->getSourceFileName().empty()) {
+        if (copy->getModuleIdentifier().empty())
+            throw std::invalid_argument("ThinLTO requires a source file name or module identifier");
+        copy->setSourceFileName(copy->getModuleIdentifier());
+    }
+    if (!copy->getModuleFlag("EnableSplitLTOUnit"))
+        copy->addModuleFlag(llvm::Module::Error, "EnableSplitLTOUnit", uint32_t(0));
+    requireValidModule(*copy);
+    llvm::PassBuilder builder(machine.get());
+    Analyses analyses(builder);
+    llvm::ThinLTOBitcodeWriterPass(out, /*ThinLinkOS=*/nullptr).run(*copy, analyses.modules);
+    diagnostics.check("LLVM ThinLTO bitcode emission failed");
+}
+
+void JNICALL writeThinLtoBitcode(JNIEnv *env, jclass, jlong id, jstring fileName) {
+    guarded(env, [&] {
+        const auto path = utf8(env, fileName);
+        // Complete the pass before opening an output, including validation and diagnostics.
+        llvm::SmallVector<char, 0> bytes;
+        llvm::raw_svector_ostream buffer(bytes);
+        emitThinLto(module(id), buffer);
+        writeFile(path, [&](llvm::raw_ostream &out) { out.write(bytes.data(), bytes.size()); });
+    });
+}
+
+jbyteArray JNICALL serializeThinLtoBitcode(JNIEnv *env, jclass, jlong id) {
+    return serializeBytes(env, [&](llvm::raw_ostream &out) { emitThinLto(module(id), out); });
+}
+
+jobject JNICALL inspectBitcode(JNIEnv *env, jclass, jstring fileName) {
+    llvm::BitcodeLTOInfo info{};
+    jstring hash = guarded(env, [&] {
+        const auto path = utf8(env, fileName);
+        auto input = llvm::MemoryBuffer::getFile(path);
+        if (!input) throw std::ios_base::failure(path, input.getError());
+        auto modules = llvm::getBitcodeModuleList((*input)->getMemBufferRef());
+        if (!modules) throw std::ios_base::failure(path + ": " + llvm::toString(modules.takeError()));
+        if (modules->size() != 1)
+            throw std::ios_base::failure(path + ": expected a single LLVM bitcode module");
+        auto &bc = modules->front();
+        auto flags = bc.getLTOInfo();
+        if (!flags) throw std::ios_base::failure(path + ": " + llvm::toString(flags.takeError()));
+        info = *flags;
+
+        // Read the serialized MODULE_CODE_HASH instead of hashing the file.
+        // Register the path up front, even for a module without a source filename.
+        llvm::ModuleSummaryIndex index(/*HaveGVs=*/false);
+        index.addModule(path);
+        if (auto error = bc.readSummary(index, path))
+            throw std::ios_base::failure(path + ": " + llvm::toString(std::move(error)));
+        const auto &words = index.getModuleHash(path);
+        std::string hex;
+        if (words != llvm::ModuleHash{}) {
+            llvm::raw_string_ostream stream(hex);
+            for (auto word : words) stream << llvm::format_hex_no_prefix(word, 8);
+        }
+        return toJavaString(env, hex);
+    });
+    if (env->ExceptionCheck() || !hash) return nullptr;
+    // A Java constructor may trigger class initialization. Leave the native gate first.
+    auto type = env->FindClass("gd/script/justclang/BitcodeLtoInfo");
+    if (!type) return nullptr;
+    auto ctor = env->GetMethodID(type, "<init>", "(ZZZZLjava/lang/String;)V");
+    if (!ctor) return nullptr;
+    return env->NewObject(type, ctor, info.IsThinLTO, info.HasSummary, info.EnableSplitLTOUnit,
+                          info.UnifiedLTO, hash);
 }
 
 jstring JNICALL verifyModule(JNIEnv *env, jclass, jlong id) {
@@ -507,7 +629,7 @@ void JNICALL runModule(JNIEnv *env, jclass, jlong id, jobject pipeline) {
         std::unique_ptr<llvm::TargetMachine> machine;
         runIrGuarded([&] {
             requireValidModule(m);
-            machine = createTargetMachine(m.getTargetTriple());
+            machine = createTargetMachine(m);
         });
         llvm::PassBuilder builder(machine.get());
         Analyses analyses(builder);
@@ -562,7 +684,7 @@ void JNICALL runFunction(JNIEnv *env, jclass, jlong id, jlong expectedModule, jo
         std::unique_ptr<llvm::TargetMachine> machine;
         runIrGuarded([&] {
             requireValidModule(*m);
-            machine = createTargetMachine(m->getTargetTriple());
+            machine = createTargetMachine(*m);
         });
         llvm::PassBuilder builder(machine.get());
         Analyses analyses(builder);
@@ -615,6 +737,9 @@ bool registerPasses(JNIEnv *env) {
         IR_JNI_METHOD("parseModule", "(JLjava/lang/String;)J", parseModule),
         IR_JNI_METHOD("writeModule", "(JLjava/lang/String;Z)V", writeModule),
         IR_JNI_METHOD("serializeModule", "(JZ)[B", serializeModule),
+        IR_JNI_METHOD("writeThinLtoBitcode", "(JLjava/lang/String;)V", writeThinLtoBitcode),
+        IR_JNI_METHOD("serializeThinLtoBitcode", "(J)[B", serializeThinLtoBitcode),
+        IR_JNI_METHOD("inspectBitcode", "(Ljava/lang/String;)Lgd/script/justclang/BitcodeLtoInfo;", inspectBitcode),
         IR_JNI_METHOD("verifyModule", "(J)Ljava/lang/String;", verifyModule),
         IR_JNI_METHOD("printModule", "(J)Ljava/lang/String;", printModule),
         IR_JNI_METHOD("configureModule", "(JLjava/lang/String;)V", configureModule),

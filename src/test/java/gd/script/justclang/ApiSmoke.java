@@ -56,7 +56,29 @@ public final class ApiSmoke {
                     "-Werror=override-module", ir.toString(), object.toString()))
                     && !lower.contains("-emit-llvm") && !lower.contains("-isystem"),
                     "IR object arguments for " + target);
+            var thin = JustClang.compileArguments(new CompileRequest(target, ir, bitcode, paths,
+                    List.of("-O2")), paths, null, IR_THIN_BITCODE);
+            check(thin.containsAll(List.of(target.triple(), "-x", "ir", "-c", "-O2",
+                    "-Werror=override-module", "-emit-llvm", "-flto=thin", ir.toString(), bitcode.toString()))
+                    && !thin.contains("-isystem") && !thin.contains("-S"), "ThinLTO IR for " + target);
+            for (String mode : List.of("-flto", "-flto=full", "-fno-lto")) {
+                expectIllegalArgument(() -> JustClang.compileArguments(
+                        new CompileRequest(target, ir, bitcode, List.of(mode)), paths, null, IR_THIN_BITCODE));
+            }
             var output = root.resolve("out.shared");
+            var original = new LinkRequest(target, OutputKind.SHARED_LIBRARY, output, List.of(bitcode),
+                    paths, List.of("existing"));
+            var cache = root.resolve("cache dir");
+            var cached = JustClang.withThinLtoCache(original, cache);
+            var path = cache.toString().replace(cache.getFileSystem().getSeparator(), "/");
+            var expected = switch (target.family()) {
+                case LINUX, WASM -> List.of("existing", "--thinlto-cache-dir=" + path);
+                case MACOS -> List.of("existing", "-cache_path_lto", path);
+                case WINDOWS -> List.of("existing", "/lldltocache:" + path);
+            };
+            check(cached.arguments().equals(expected) && cached.toolchain() == paths
+                    && original.arguments().equals(List.of("existing")), "cache arguments for " + target);
+            expectIllegalArgument(() -> JustClang.withThinLtoCache(cached, cache));
             var link = JustClang.linkArguments(new LinkRequest(target, OutputKind.SHARED_LIBRARY,
                     output, List.of(object), paths, List.of()), paths);
             check(link.contains(object.toString()), "explicit object input for " + target);

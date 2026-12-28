@@ -58,7 +58,8 @@ llvm_map_components_to_libnames(GDCC_TARGET_LIBS
   AArch64CodeGen AArch64AsmParser AArch64Desc AArch64Info)
 target_link_libraries(gdcc_jni_probe PRIVATE
   clangDriver clangFrontend clangCodeGen lldELF lldCOFF lldMinGW lldMachO lldWasm lldCommon
-  LLVMCore LLVMAnalysis LLVMIRReader LLVMBitWriter LLVMLinker LLVMPasses LLVMObject LLVMTransformUtils
+  LLVMCore LLVMAnalysis LLVMIRReader LLVMBitReader LLVMBitWriter LLVMipo
+  LLVMLinker LLVMPasses LLVMObject LLVMTransformUtils
   ${GDCC_TARGET_LIBS} Threads::Threads)
 
 set(GDCC_MAP "${LLVM_BINARY_DIR}/jni-link.map")

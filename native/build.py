@@ -38,6 +38,7 @@ from build_size_matrix import disk_info, save
 from audit_native_size import read_sections
 from setup_matrix_tools import host_check, native_binary
 import focal
+import thinlto_cache
 import wasm
 
 FEATURES = ("bytecode", "targets", "offload", "parallel", "objc", "cxx")
@@ -451,6 +452,7 @@ def main() -> None:
         metadata["bootstrap"] = compiler_info
         source, source_record = fetch_source_native(work, win, args.source_archive)
         wasm.patch_lld(source)
+        metadata["thinlto_cache_patches"] = thinlto_cache.patch_llvm(source)
         binaryen = wasm.prepare(work, win, sha_file)
         metadata["binaryen"] = {"version": wasm.BINARYEN, "sha256": wasm.SHA256}
         if win:
@@ -514,6 +516,7 @@ def main() -> None:
             # compile patched translation units before the many unrelated
             # unmodified LLVM TUs. Reuse every successful object in the full build.
             changed = {str((source / p).resolve()) for p in patch_report["changed_paths"]}
+            changed.update(str((source / p).resolve()) for p in metadata["thinlto_cache_patches"])
             bridge = str((PROJECT / "bridge.cpp").resolve())
             commands = json.loads((build / "compile_commands.json").read_text(encoding="utf-8"))
             # Recent CMake versions can emit absolute outputs. Ninja identifies

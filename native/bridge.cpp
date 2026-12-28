@@ -22,6 +22,7 @@
 #include <llvm/ADT/ArrayRef.h>
 #include <llvm/BinaryFormat/Magic.h>
 #include <llvm/Object/ArchiveWriter.h>
+#include <llvm/Support/Caching.h>
 #include <llvm/Support/CrashRecoveryContext.h>
 #include <llvm/Support/Error.h>
 #include <llvm/Support/ErrorHandling.h>
@@ -188,12 +189,13 @@ enum : int {
     EmitLlvmBitcode = 6,
     CompileIrObject = 7,
     QueryClangTarget = 8,
+    EmitIrThinBitcode = 9,
 };
 
 bool isClangOperation(int operation) {
     return operation == CompileCObject || operation == EmitLlvmText ||
            operation == EmitLlvmBitcode || operation == CompileIrObject ||
-           operation == QueryClangTarget;
+           operation == QueryClangTarget || operation == EmitIrThinBitcode;
 }
 
 #ifdef GDCC_CLANG_C_ONLY
@@ -254,7 +256,7 @@ bool cOnlyArgs(llvm::ArrayRef<const char *> args, bool irInput, llvm::raw_ostrea
 int clangCompile(int operation, llvm::ArrayRef<const char *> argv, llvm::raw_ostream &log) {
     if (argv.size() < 2) { log << "Missing Clang driver argv\n"; return 2; }
 #ifdef GDCC_CLANG_C_ONLY
-    const bool irInput = operation == CompileIrObject;
+    const bool irInput = operation == CompileIrObject || operation == EmitIrThinBitcode;
     if (!cOnlyArgs(argv.drop_front(), irInput, log)) return 2;
 #endif
     // Do not call Driver::ExecuteCompilation(), driver main, or cc1_main.
@@ -280,7 +282,7 @@ int clangCompile(int operation, llvm::ArrayRef<const char *> argv, llvm::raw_ost
     }
     // Clang adds -flto-unit alongside -flto=thin. Only allow this pair
     // when the driver selected ThinLTO for explicit bitcode emission.
-    const bool thinBitcode = operation == EmitLlvmBitcode &&
+    const bool thinBitcode = (operation == EmitLlvmBitcode || operation == EmitIrThinBitcode) &&
                              driver.getLTOMode() == clang::driver::LTOK_Thin;
     // Passes and plugins can change process state. Reject compiler-side
     // backend option injection and loading extra code into the JVM.
@@ -319,8 +321,15 @@ int clangCompile(int operation, llvm::ArrayRef<const char *> argv, llvm::raw_ost
     auto expectedAction = clang::frontend::EmitObj;
     if (operation == EmitLlvmText)
         expectedAction = clang::frontend::EmitLLVM;
-    else if (operation == EmitLlvmBitcode)
+    else if (operation == EmitLlvmBitcode || operation == EmitIrThinBitcode)
         expectedAction = clang::frontend::EmitBC;
+    if (operation == EmitIrThinBitcode &&
+        (!thinBitcode || !invocation->getCodeGenOpts().PrepareForThinLTO ||
+         invocation->getCodeGenOpts().DisableLLVMPasses ||
+         !invocation->getCodeGenOpts().ThinLTOIndexFile.empty())) {
+        log << "Expected a ThinLTO pre-link bitcode emission with LLVM passes enabled\n";
+        return 2;
+    }
     if (invocation->getFrontendOpts().ProgramAction != expectedAction) {
         log << "Clang frontend action does not match the requested output\n";
         return 2;
@@ -473,7 +482,11 @@ Result runNative(int op, const std::vector<std::string> &args) {
                     const llvm::StringRef program = argv.front();
                     // Keep code generation on the native recovery thread.
                     linkArgs.push_back(program == "lld-link" ? "/threads:1" : "--threads=1");
+                    (void)llvm::takeJustClangCacheFailures();
                     auto linked = lld::lldMain(linkArgs, diagnostics, diagnostics, drivers);
+                    if (unsigned failures = llvm::takeJustClangCacheFailures())
+                        diagnostics << "warning: ThinLTO cache I/O failed (" << failures
+                                    << " operations); continuing without affected entries\n";
                     result.code = linked.retCode;
                     result.canRunAgain = linked.canRunAgain;
                 }, exception);

@@ -41,8 +41,11 @@ public final class NativeSmoke {
             String beforeRecovery = signalState();
             testRecovery(tools, host, work);
             IrNativeSmoke.testCore(tools, work);
+            ThinLtoWriterSmoke.test(tools, Files.createDirectory(work.resolve("thin-writer")));
             checkSignals(beforeRecovery, "diagnostic recovery");
             for (Target target : Target.values()) {
+                ThinLtoSmoke.test(tools, target, bundled,
+                        Files.createDirectory(work.resolve("thin-" + target.id())));
                 if (target.isWasm()) {
                     WasmSmoke.test(tools, target, bundled, Files.createDirectory(work.resolve(target.id())));
                     continue;
@@ -79,6 +82,8 @@ public final class NativeSmoke {
         var wrongTargetResult = tools.compileLlvmIr(new CompileRequest(host, otherTarget,
                 work.resolve("different-target.o"), new Toolchain(null, null), List.of()));
         checkRecoverableFailure(wrongTargetResult, "LLVM IR target mismatch");
+        checkRecoverableFailure(tools.emitThinLtoBitcode(new CompileRequest(host, otherTarget,
+                work.resolve("different-target.bc"), List.of("-O2"))), "ThinLTO target mismatch");
 
         var linkResult = tools.link(new LinkRequest(host, OutputKind.SHARED_LIBRARY,
                 work.resolve("broken-library"), List.of(work.resolve("missing-object.o")),
@@ -236,7 +241,7 @@ public final class NativeSmoke {
         checkSignals(beforeTools, target.id());
 
         if (target == host) {
-            invokeShared(shared, target, bundled);
+            invokeShared(shared, target, !bundled ? 42 : target.family() == Target.Family.WINDOWS ? 43 : 49);
             if (bundled || target.family() != Target.Family.WINDOWS) {
                 Process programProcess = new ProcessBuilder(executable.toString()).inheritIO().start();
                 if (!programProcess.waitFor(15, TimeUnit.SECONDS)) {
@@ -253,11 +258,10 @@ public final class NativeSmoke {
 
     private static native int invokeFixture();
 
-    private static void invokeShared(Path library, Target target, boolean bundled)
+    static void invokeShared(Path library, Target target, int expected)
             throws IOException, InterruptedException {
         String javaExecutable = target.family() == Target.Family.WINDOWS ? "java.exe" : "java";
         Path java = Path.of(System.getProperty("java.home"), "bin", javaExecutable);
-        int expected = !bundled ? 42 : target.family() == Target.Family.WINDOWS ? 43 : 49;
         // A child VM releases its handle before the temporary directory is deleted.
         Process child = new ProcessBuilder(java.toString(), "--enable-native-access=ALL-UNNAMED",
                 "-cp", System.getProperty("java.class.path"), NativeSmoke.class.getName(),
@@ -335,7 +339,7 @@ public final class NativeSmoke {
         };
     }
 
-    private static Path writeMachSystemStub(Path work) throws IOException {
+    static Path writeMachSystemStub(Path work) throws IOException {
         Path stub = work.resolve("libSystem.tbd");
         Files.writeString(stub, """
                 --- !tapi-tbd
@@ -387,7 +391,7 @@ public final class NativeSmoke {
         }
     }
 
-    private static void checkMachine(Path path, Target target) throws IOException {
+    static void checkMachine(Path path, Target target) throws IOException {
         var bytes = ByteBuffer.wrap(Files.readAllBytes(path)).order(ByteOrder.LITTLE_ENDIAN);
         boolean valid = switch (target.family()) {
             case LINUX -> bytes.getInt(0) == 0x464c457f

@@ -79,6 +79,32 @@ public final class JustClang {
         return result.diagnostics();
     }
 
+    /**
+     * Resolves Clang's effective IR target settings by compiling a small C definition.
+     * Supply the same target flags as for your C sources. Reuse the result across
+     * modules and contexts, or use {@link LlvmTargetOptions#from} on an existing module.
+     */
+    public LlvmTargetOptions llvmTargetOptions(Target target, List<String> arguments) throws IOException {
+        var directory = Files.createTempDirectory("justclang-target-");
+        var source = directory.resolve("target.c");
+        var output = directory.resolve("target.bc");
+        try {
+            Files.writeString(source, "void justclang_target_probe(void) {}\n");
+            var result = emitLlvmIr(new CompileRequest(target, source, output, arguments), IrFormat.BITCODE);
+            if (!result.succeeded()) {
+                throw new IOException("Unable to determine LLVM target options for " + target.id()
+                        + ": " + result.diagnostics());
+            }
+            try (var context = llvmContext(); var module = context.parseModule(output)) {
+                return LlvmTargetOptions.from(module, "justclang_target_probe");
+            }
+        } finally {
+            Files.deleteIfExists(output);
+            Files.deleteIfExists(source);
+            Files.deleteIfExists(directory);
+        }
+    }
+
     /** Resolves any explicitly configured or bundled resources for a target. */
     public Toolchain toolchain(Target target) throws IOException {
         return resolve(Objects.requireNonNull(target, "target"), null).paths();
@@ -154,6 +180,28 @@ public final class JustClang {
         return runCompile(request, CompileMode.IR_OBJECT);
     }
 
+    /**
+     * Runs Clang's ThinLTO pre-link pipeline on textual LLVM IR or ordinary bitcode.
+     * Pass the optimization level in the request. For C input use
+     * {@link #emitLlvmIr(CompileRequest, IrFormat)} with {@code -flto=thin}.
+     */
+    public ToolResult emitThinLtoBitcode(CompileRequest request) throws IOException {
+        var result = runCompile(request, CompileMode.IR_THIN_BITCODE);
+        if (!result.succeeded()) return result;
+        // An existing ThinLTO=0 module flag overrides the driver's writer selection.
+        var info = inspectBitcode(request.output());
+        if (!info.thinLto() || !info.hasSummary() || info.moduleHash().isEmpty()) {
+            return new ToolResult(1, result.canRunAgain(), result.diagnostics()
+                    + "Expected a ThinLTO summary and module hash. Check the input module's LTO flags.\n");
+        }
+        return result;
+    }
+
+    /** Reads the serialized LTO summary flags and module hash without loading the IR. */
+    public BitcodeLtoInfo inspectBitcode(Path input) throws IOException {
+        return gd.script.justclang.llvm.Module.inspectBitcode(input);
+    }
+
     private ToolResult runCompile(CompileRequest request, CompileMode mode) throws IOException {
         Objects.requireNonNull(request, "request");
         var resolved = resolve(request.target(), request.toolchain());
@@ -178,6 +226,36 @@ public final class JustClang {
             }
         }
         return invokeLinker(request.target(), linkArguments(request, resolved.paths()));
+    }
+
+    /**
+     * Links with an incremental ThinLTO object cache. Use a dedicated directory.
+     * Cache I/O failures are reported in the diagnostics and affected objects
+     * are built in memory. Normal linker errors still fail the link.
+     */
+    public ToolResult link(LinkRequest request, Path cacheDirectory) throws IOException {
+        return link(withThinLtoCache(request, cacheDirectory));
+    }
+
+    static LinkRequest withThinLtoCache(LinkRequest request, Path cacheDirectory) {
+        Objects.requireNonNull(request, "request");
+        String path = profilePath(Options.path(cacheDirectory));
+        var args = new ArrayList<>(request.arguments());
+        String coff = "lldltocache:";
+        for (String arg : args) {
+            if (arg.startsWith("--thinlto-cache-dir=") || arg.equals("-cache_path_lto")
+                    || ((arg.startsWith("/") || arg.startsWith("-"))
+                        && arg.regionMatches(true, 1, coff, 0, coff.length()))) {
+                throw new IllegalArgumentException("Specify the ThinLTO cache directory only once");
+            }
+        }
+        switch (request.target().family()) {
+            case WINDOWS -> args.add("/lldltocache:" + path);
+            case MACOS -> args.addAll(List.of("-cache_path_lto", path));
+            case LINUX, WASM -> args.add("--thinlto-cache-dir=" + path);
+        }
+        return new LinkRequest(request.target(), request.kind(), request.output(), request.inputs(),
+                request.toolchain(), args);
     }
 
     private static List<String> profileLinkArguments(
@@ -310,7 +388,8 @@ public final class JustClang {
         C_OBJECT(0, "c", List.of("-c")),
         C_IR(5, "c", List.of("-S", "-emit-llvm")),
         C_BITCODE(6, "c", List.of("-c", "-emit-llvm")),
-        IR_OBJECT(7, "ir", List.of("-c"));
+        IR_OBJECT(7, "ir", List.of("-c")),
+        IR_THIN_BITCODE(9, "ir", List.of("-c", "-emit-llvm", "-flto=thin"));
 
         private final int operation;
         private final String language;
@@ -327,7 +406,8 @@ public final class JustClang {
                                          BundledArchives.Paths profile, CompileMode mode) {
         boolean bundled = profile != null && !profile.compileArguments().isEmpty();
         var args = new ArrayList<String>();
-        if (mode == CompileMode.IR_OBJECT) {
+        boolean irInput = mode.language.equals("ir");
+        if (irInput) {
             args.addAll(List.of("--no-default-config", "-Werror=override-module"));
             if (bundled) {
                 // The deployment version affects the effective LLVM target triple.
@@ -345,11 +425,19 @@ public final class JustClang {
             addCResourceArguments(args, paths);
         }
         if (request.target().isWasm()) {
-            if (mode != CompileMode.IR_OBJECT && request.target() == Target.WASM32) {
+            if (!irInput && request.target() == Target.WASM32) {
                 args.add("-ffreestanding");
             }
             if (request.target() == Target.WASM32_EMSCRIPTEN) {
                 args.addAll(List.of("-fPIC", "-mbulk-memory"));
+            }
+        }
+        if (mode == CompileMode.IR_THIN_BITCODE) {
+            for (String arg : request.arguments()) {
+                if (arg.equals("-fno-lto") || arg.equals("-flto")
+                        || arg.startsWith("-flto=") && !arg.equals("-flto=thin")) {
+                    throw new IllegalArgumentException("Conflicting ThinLTO mode: " + arg);
+                }
             }
         }
         args.addAll(request.arguments());

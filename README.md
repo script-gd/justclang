@@ -111,7 +111,7 @@ terminate a process.
 
 `emitLlvmIr` compiles a C source or header as a translation unit to textual LLVM IR. Pass `IrFormat.BITCODE` for binary bitcode. `compileLlvmIr` accepts either format and emits a native object. Use the same target and ABI options for both stages.
 
-To include a ThinLTO summary, add `-flto=thin` to the arguments of `emitLlvmIr(request, IrFormat.BITCODE)`. This works on all six desktop targets, including macOS. Omit the flag when emitting text or compiling bitcode to an object.
+To include a ThinLTO summary, add `-flto=thin` to the arguments of `emitLlvmIr(request, IrFormat.BITCODE)`. This works on the six desktop targets and both WebAssembly targets. Omit the flag when emitting text or compiling bitcode to an object.
 
 For example, if `client.c` includes `api.h` and `api.c` defines the functions it declares, compile the client through IR and link both objects.
 
@@ -161,6 +161,46 @@ try (var context = clang.llvmContext();
 Use `context.parseModule` to optimize an existing IR file. Pass the resulting bitcode to `compileLlvmIr` and link the target object as usual. [LLVM binding checklist](LLVM-JNI.md)
 
 Use `module.print()` for a Java `String` or `module.toByteBuffer(format)` for a read-only snapshot. `module.write(output, format)` also accepts a writable `ByteBuffer` or an `OutputStream`. Both accept `IrFormat.TEXT` (UTF-8) and `IrFormat.BITCODE`. The caller manages the stream's lifetime.
+
+### ThinLTO and incremental linking
+
+Keep each independently compiled unit in a separate bitcode file with a stable name. Pass the bitcode files directly to LLD so the linker can import definitions between modules. For example, to link a Linux shared library from a C runtime and an existing LLVM IR file, use the `check` helper above.
+
+```java
+var runtime = Path.of("runtime.bc");
+var client = Path.of("client.bc");
+check(clang.emitLlvmIr(new CompileRequest(target, Path.of("runtime.c"), runtime,
+        List.of("-O2", "-fPIC", "-flto=thin")), IrFormat.BITCODE));
+check(clang.emitThinLtoBitcode(new CompileRequest(target, Path.of("client.ll"), client,
+        List.of("-O2", "-fPIC"))));
+var info = clang.inspectBitcode(client);
+if (!info.thinLto() || !info.hasSummary() || info.moduleHash().isEmpty()) {
+    throw new IllegalStateException(info.toString());
+}
+var link = new LinkRequest(target, OutputKind.SHARED_LIBRARY,
+        Path.of("libclient.so"), List.of(client, runtime));
+check(clang.link(link, Path.of("cache", target.id())));
+```
+
+`emitThinLtoBitcode` accepts textual IR and ordinary bitcode. It runs Clang's pre-link pipeline. Use the target's ABI, triple, layout and function attributes when building the input. The compiler rejects a mismatched triple by default. An existing `optnone` attribute can prevent optimization.
+
+For Java-built IR, resolve the C target settings once and reuse them across contexts. `clang.llvmTargetOptions(target, List.of("-fPIC"))` compiles a small temporary C source. If you already have a representative C definition in a parsed module, use `LlvmTargetOptions.from(runtimeModule, "function_name")` instead. Apply the settings after building the definitions and before running passes.
+
+```java
+var options = clang.llvmTargetOptions(target, List.of("-fPIC"));
+options.applyTo(module);
+module.verify();
+module.passManager().addPass("thinlto-pre-link<O2>").run();
+module.writeThinLtoBitcode(client);
+```
+
+- `applyTo` supplies the triple, data layout, PIC/PIE levels and CPU, tuning and feature attributes on current definitions. It rejects conflicts. Specify ABI details such as calling conventions and parameter attributes separately.
+- The ThinLTO writer verifies and clones the module, then emits one unsplit module with a summary and LLVM module hash. It preserves the original module and its handles. Optimization is explicit. Ordinary `write` still emits ordinary bitcode even after the pre-link passes.
+- `writeThinLtoBitcode` accepts a `Path`, `ByteBuffer` or `OutputStream`. `toThinLtoByteBuffer()` returns a read-only snapshot. `inspectBitcode` reads the serialized records of a single module. Its 40-digit hexadecimal module hash is empty when absent and does not cover all link settings.
+- Keep a dedicated, trusted cache directory per target and toolchain. LLD keys cached native objects on module content, imports and link settings. Your build system still decides which inputs need regenerating. Calling `link(request)` without cache flags leaves caching off.
+- Cache I/O failures produce a warning in `ToolResult.diagnostics()`. The linker can continue with in-memory objects, at the cost of extra memory. Invalid object contents and ordinary link errors can still fail the link. Discard a corrupted cache before retrying.
+
+### IR construction and editing
 
 Use `Intrinsic` to declare overloaded LLVM intrinsics. The builder also provides memory, overflow, masked vector, and lifetime operations. For C interfaces, use `module.dataLayout()` to query ABI sizes and offsets, then set the calling convention and attributes on the function and its calls.
 

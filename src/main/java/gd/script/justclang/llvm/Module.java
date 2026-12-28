@@ -1,5 +1,6 @@
 package gd.script.justclang.llvm;
 
+import gd.script.justclang.BitcodeLtoInfo;
 import gd.script.justclang.IrFormat;
 import gd.script.justclang.Target;
 
@@ -124,6 +125,43 @@ public final class Module implements AutoCloseable {
     private byte[] serialize(IrFormat format) {
         return PassNative.serializeModule(handle(),
                 Objects.requireNonNull(format, "format") == IrFormat.BITCODE);
+    }
+
+    /**
+     * Writes single-module ThinLTO bitcode with a summary and module hash.
+     * Run the desired pre-link pipeline first, for example
+     * {@code module.passManager().addPass("thinlto-pre-link<O2>").run()}.
+     * The writer works on a copy and requires a target and its data layout.
+     * Full LTO, split LTO units and unified LTO are unsupported here.
+     */
+    public void writeThinLtoBitcode(Path output) throws IOException {
+        PassNative.writeThinLtoBitcode(handle(), LLVMContext.file(output));
+    }
+
+    /** As {@link #writeThinLtoBitcode(Path)}, leaving the stream open and unflushed. */
+    public void writeThinLtoBitcode(OutputStream output) throws IOException {
+        Objects.requireNonNull(output, "output").write(PassNative.serializeThinLtoBitcode(handle()));
+    }
+
+    /**
+     * Writes the same bytes as {@link #writeThinLtoBitcode(Path)} at the current
+     * position. An undersized buffer is left untouched.
+     */
+    public void writeThinLtoBitcode(ByteBuffer output) {
+        Objects.requireNonNull(output, "output").put(PassNative.serializeThinLtoBitcode(handle()));
+    }
+
+    /** Returns a read-only ThinLTO snapshot that remains valid after this module closes. */
+    public ByteBuffer toThinLtoByteBuffer() {
+        return ByteBuffer.wrap(PassNative.serializeThinLtoBitcode(handle())).asReadOnlyBuffer();
+    }
+
+    /**
+     * Reads the LTO records of a single bitcode module after JustClang has been
+     * opened. This does not parse or verify the function bodies.
+     */
+    public static BitcodeLtoInfo inspectBitcode(Path input) throws IOException {
+        return PassNative.inspectBitcode(LLVMContext.file(input));
     }
 
     public boolean isClosed() {
