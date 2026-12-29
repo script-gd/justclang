@@ -14,7 +14,7 @@ repositories {
 }
 
 dependencies {
-    implementation("gd.script:justclang:0.2.4")
+    implementation("gd.script:justclang:0.2.5")
 }
 ```
 
@@ -111,7 +111,7 @@ terminate a process.
 
 `emitLlvmIr` compiles a C source or header as a translation unit to textual LLVM IR. Pass `IrFormat.BITCODE` for binary bitcode. `compileLlvmIr` accepts either format and emits a native object. Use the same target and ABI options for both stages.
 
-To include a ThinLTO summary, add `-flto=thin` to the arguments of `emitLlvmIr(request, IrFormat.BITCODE)`. This works on the six desktop targets and both WebAssembly targets. Omit the flag when emitting text or compiling bitcode to an object.
+To include a [ThinLTO summary](#thinlto-and-incremental-linking), add `-flto=thin` to the arguments of `emitLlvmIr(request, IrFormat.BITCODE)`. This works on the six desktop targets and both WebAssembly targets. Omit the flag when emitting text or compiling bitcode to an object.
 
 For example, if `client.c` includes `api.h` and `api.c` defines the functions it declares, compile the client through IR and link both objects.
 
@@ -164,25 +164,78 @@ Use `module.print()` for a Java `String` or `module.toByteBuffer(format)` for a 
 
 ### ThinLTO and incremental linking
 
-Keep each independently compiled unit in a separate bitcode file with a stable name. Pass the bitcode files directly to LLD so the linker can import definitions between modules. For example, to link a Linux shared library from a C runtime and an existing LLVM IR file, use the `check` helper above.
+JustClang 0.2.5 can link ThinLTO bitcode for all six desktop targets, `WASM32` and `WASM32_EMSCRIPTEN`. Give LLD one `.bc` file per translation unit so it can import and inline functions across modules. Compiling a module to a native object with `compileLlvmIr` first removes that opportunity.
 
-```java
-var runtime = Path.of("runtime.bc");
-var client = Path.of("client.bc");
-check(clang.emitLlvmIr(new CompileRequest(target, Path.of("runtime.c"), runtime,
-        List.of("-O2", "-fPIC", "-flto=thin")), IrFormat.BITCODE));
-check(clang.emitThinLtoBitcode(new CompileRequest(target, Path.of("client.ll"), client,
-        List.of("-O2", "-fPIC"))));
-var info = clang.inspectBitcode(client);
-if (!info.thinLto() || !info.hasSummary() || info.moduleHash().isEmpty()) {
-    throw new IllegalStateException(info.toString());
-}
-var link = new LinkRequest(target, OutputKind.SHARED_LIBRARY,
-        Path.of("libclient.so"), List.of(client, runtime));
-check(clang.link(link, Path.of("cache", target.id())));
+#### Link two C files
+
+This example builds a Linux x64 shared library that exports `answer()`. Save these two files alongside the [release JAR](https://github.com/script-gd/justclang/releases/download/0.2.5/justclang-all.jar).
+
+```c
+// increment.c
+__attribute__((visibility("hidden")))
+int increment(int x) { return x + 1; }
 ```
 
-`emitThinLtoBitcode` accepts textual IR and ordinary bitcode. It runs Clang's pre-link pipeline. Use the target's ABI, triple, layout and function attributes when building the input. The compiler rejects a mismatched triple by default. An existing `optnone` attribute can prevent optimization.
+```c
+// client.c
+__attribute__((visibility("hidden"))) int increment(int);
+int answer(void) { return increment(41); }
+```
+
+Save the following Java 25 source as `ThinLink.java`.
+
+```java
+import gd.script.justclang.*;
+import java.io.IOException;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+
+void check(ToolResult result) {
+    if (!result.succeeded()) throw new IllegalStateException(result.diagnostics());
+    if (!result.diagnostics().isBlank()) System.err.println(result.diagnostics());
+}
+
+void main() throws IOException {
+    var clang = JustClang.open();
+    var target = Target.LINUX_X64;
+    var flags = List.of("-O2", "-fPIC", "-flto=thin");
+    var inputs = new ArrayList<Path>();
+    for (var name : List.of("client", "increment")) {
+        var source = Path.of(name + ".c");
+        var output = Path.of(name + ".bc");
+        check(clang.emitLlvmIr(new CompileRequest(target, source, output, flags),
+                IrFormat.BITCODE));
+        var info = clang.inspectBitcode(output);
+        if (!info.thinLto() || !info.hasSummary() || info.moduleHash().isEmpty()) {
+            throw new IllegalStateException(output + " has no ThinLTO summary or module hash");
+        }
+        System.out.println(output + " " + info.moduleHash());
+        inputs.add(output);
+    }
+
+    var link = new LinkRequest(target, OutputKind.SHARED_LIBRARY,
+            Path.of("libclient.so"), inputs);
+    check(clang.link(link, Path.of(".thinlto-cache", "llvm-22.1.8", target.id())));
+}
+```
+
+```sh
+java --enable-native-access=ALL-UNNAMED -cp justclang-all.jar ThinLink.java
+```
+
+The first run prints both module hashes, populates the cache and produces `libclient.so`. Run it again to reuse cached native objects. Change `x + 1` to `x + 2` in `increment.c` and rerun. Only the hash of `increment.bc` changes, but LLD also rebuilds any module that imported the changed definition. The [ThinLTO smoke test](src/test/java/gd/script/justclang/ThinLtoSmoke.java) checks import, inlining and cache invalidation on all eight targets.
+
+#### Start from LLVM IR
+
+For textual IR or ordinary bitcode, replace the C compilation step for that input with `emitThinLtoBitcode`. It selects ThinLTO and runs Clang's pre-link pipeline.
+
+```java
+check(clang.emitThinLtoBitcode(new CompileRequest(target, Path.of("client.ll"),
+        Path.of("client.bc"), List.of("-O2", "-fPIC"))));
+```
+
+Use the target's ABI, triple, data layout and function attributes when building the input. Clang rejects a mismatched triple by default. An existing `optnone` attribute can prevent optimization.
 
 For Java-built IR, resolve the C target settings once and reuse them across contexts. `clang.llvmTargetOptions(target, List.of("-fPIC"))` compiles a small temporary C source. If you already have a representative C definition in a parsed module, use `LlvmTargetOptions.from(runtimeModule, "function_name")` instead. Apply the settings after building the definitions and before running passes.
 
@@ -191,13 +244,17 @@ var options = clang.llvmTargetOptions(target, List.of("-fPIC"));
 options.applyTo(module);
 module.verify();
 module.passManager().addPass("thinlto-pre-link<O2>").run();
-module.writeThinLtoBitcode(client);
+module.writeThinLtoBitcode(Path.of("client.bc"));
 ```
 
 - `applyTo` supplies the triple, data layout, PIC/PIE levels and CPU, tuning and feature attributes on current definitions. It rejects conflicts. Specify ABI details such as calling conventions and parameter attributes separately.
 - The ThinLTO writer verifies and clones the module, then emits one unsplit module with a summary and LLVM module hash. It preserves the original module and its handles. Optimization is explicit. Ordinary `write` still emits ordinary bitcode even after the pre-link passes.
 - `writeThinLtoBitcode` accepts a `Path`, `ByteBuffer` or `OutputStream`. `toThinLtoByteBuffer()` returns a read-only snapshot. `inspectBitcode` reads the serialized records of a single module. Its 40-digit hexadecimal module hash is empty when absent and does not cover all link settings.
-- Keep a dedicated, trusted cache directory per target and toolchain. LLD keys cached native objects on module content, imports and link settings. Your build system still decides which inputs need regenerating. Calling `link(request)` without cache flags leaves caching off.
+
+#### Reuse the link cache
+
+- Keep bitcode paths stable and use a dedicated, trusted cache directory per target and toolchain. The example emits both inputs on each run. In an incremental build, regenerate only the bitcode affected by source, header or compiler option changes, then pass the complete input list to the linker.
+- `link(request, cacheDirectory)` selects the target's LLD cache option. Specifying the directory again in the linker arguments raises `IllegalArgumentException`. Use `link(request)` without cache flags to run ThinLTO without caching.
 - Cache I/O failures produce a warning in `ToolResult.diagnostics()`. The linker can continue with in-memory objects, at the cost of extra memory. Invalid object contents and ordinary link errors can still fail the link. Discard a corrupted cache before retrying.
 
 ### IR construction and editing
